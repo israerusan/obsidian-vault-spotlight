@@ -93,6 +93,13 @@ function editKeepsStructure(newLine, prevLine) {
 	return /^[ \t]*(?:[-*+]|\d+[.)])(?:[ \t]|$)/.test(prevInner);
 }
 
+/** The width of leading text in columns, a tab reaching the next multiple of 4 (CommonMark). */
+function columns(s) {
+	let col = 0;
+	for (const ch of s) col = ch === "\t" ? col + 4 - (col % 4) : col + 1;
+	return col;
+}
+
 const lineAt = (text, index) => {
 	const start = text.lastIndexOf("\n", index - 1) + 1;
 	const end = text.indexOf("\n", index);
@@ -104,15 +111,25 @@ const lineAt = (text, index) => {
  * it, so code blocks, inline code, callouts and links are excluded by
  * Obsidian's own parser rather than a second one. Returns null, so the caller
  * falls back to removeInlineTag instead of editing the wrong characters, when
- * `offsets` is null (no cache for the file), or the text doesn't hold the tag
- * at an offset, or holds it inside code by the text's own reading (either way
- * the cache is stale).
+ * `offsets` is null (no cache for the file), or the cache describes another
+ * version of the text, or the text doesn't hold the tag at an offset, or holds
+ * it inside code by the text's own reading.
+ *
+ * `cacheEnd` is where the cache's last section ends. Obsidian puts it at the
+ * end of the text without its trailing blank lines, so a text whose length
+ * doesn't fit it has changed since the cache was built (a stale cache could
+ * otherwise point into code, or miss a tag typed since).
  */
-export function removeTagAtOffsets(markdown, rawTag, offsets) {
+export function removeTagAtOffsets(markdown, rawTag, offsets, cacheEnd) {
 	const tag = normalizeTag(rawTag);
 	let text = String(markdown ?? "");
 	if (!tag) return text;
 	if (!Array.isArray(offsets)) return null; // no cache for this file
+	if (typeof cacheEnd === "number") {
+		const shortest = text.trimEnd().length;
+		const longest = text.replace(/(?:\r?\n[ \t]*)+$/, "").length;
+		if (cacheEnd < shortest || cacheEnd > longest) return null;
+	}
 	// A stale cache could point at `#tag` text that is now inside code: check
 	// each offset against the current text too, and bail out if it is.
 	const layout = classifyLines(text);
@@ -177,7 +194,7 @@ function classifyLines(text) {
 			if (
 				depth === fenceDepth &&
 				close &&
-				close[1].length <= fenceIndent + 3 &&
+				columns(close[1]) <= fenceIndent + 3 &&
 				close[2][0] === fence[0] &&
 				close[2].length >= fence.length
 			) {
@@ -194,11 +211,11 @@ function classifyLines(text) {
 		// A fence can open after list markers too ("- ```", "> - ```"), with at
 		// most 3 spaces before it; a backtick fence's info string can't hold a
 		// backtick ("```x``` inline" is inline code, not a fence).
-		const open = inner.match(/^((?:[ \t]{0,3}(?:[-*+]|\d+[.)])(?=[ \t]))*[ \t]{0,3})(`{3,}|~{3,})(.*)$/);
-		if (open && !(open[2][0] === "`" && open[3].includes("`"))) {
-			fence = open[2];
+		const open = inner.match(/^((?:[ \t]*(?:[-*+]|\d+[.)])(?=[ \t]))*([ \t]*))(`{3,}|~{3,})(.*)$/);
+		if (open && columns(open[2]) <= 3 && !(open[3][0] === "`" && open[4].includes("`"))) {
+			fence = open[3];
 			fenceDepth = depth;
-			fenceIndent = open[1].length;
+			fenceIndent = columns(open[1]);
 			unsure = false;
 			kinds.push("code");
 			continue;

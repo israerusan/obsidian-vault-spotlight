@@ -137,6 +137,14 @@ assert.deepEqual(addTagToTags(["work"], "client"), ["work", "client"], "should a
 	assert.equal(removeTagAtOffsets("```\n #a\n```", "a", [5]), null, "stale: the offset is in a code block now");
 	assert.equal(removeTagAtOffsets("---\ntags: x\n---\n #a", "a", [1]), null, "stale: the offset is in frontmatter");
 	assert.equal(removeTagAtOffsets("hello #a", "a", null), null, "no cache: fall back");
+	// cacheEnd: the cache's last section end, matching the text's length without
+	// trailing blank lines (values as Obsidian 1.15 reported them live).
+	assert.equal(removeTagAtOffsets("a #t\n\n", "t", [2], 4), "a\n\n", "fresh: trailing blank lines don't count");
+	assert.equal(removeTagAtOffsets("# H\n\n- a\n- #t   \n\n\n", "t", [11], 16), "# H\n\n- a\n-   \n\n\n", "fresh: trailing spaces on the last line count");
+	assert.equal(removeTagAtOffsets("a #t and #t", "t", [2], 4), null, "stale: a tag typed since");
+	assert.equal(removeTagAtOffsets("`x\n #t\n`", "t", [4], 3), null, "stale: an offset now inside a wrapped code span");
+	assert.equal(removeTagAtOffsets("    #t", "t", [4], 2), null, "stale: an offset now inside indented code");
+	assert.equal(removeTagAtOffsets("plain", "t", [], 5), "plain", "fresh and no such tag: nothing to do");
 	// Markup survives on both paths: headings, callout titles, emphasis, and no
 	// bare "-" left under a paragraph (that would make it a setext heading).
 	const both = (input, offsets, expected, why) => {
@@ -164,6 +172,7 @@ assert.deepEqual(addTagToTags(["work"], "client"), ["work", "client"], "should a
 		"```\n    ```\necho #t\n```",
 		"<pre>\n#t\n</pre>",
 		"<div>\n#t\n</div>",
+		"```\n\t```\n#t\n```",
 	]) {
 		const out = removeInlineTag(keep, "t");
 		assert.ok(out.includes("#t"), `code is kept: ${JSON.stringify(keep)} -> ${JSON.stringify(out)}`);

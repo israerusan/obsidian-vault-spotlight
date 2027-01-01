@@ -178,19 +178,23 @@ export function batchRemoveTag(ctx: BatchOpsContext): void {
 					// if the cache and the text disagree (a stale cache), fall back
 					// to the cautious text scan.
 					const wanted = cleaned.toLowerCase();
-					const found = (ctx.app.metadataCache.getFileCache(file)?.tags ?? [])
-						.filter((t) => normalizeTag(t.tag).toLowerCase() === wanted)
-						.map((t) => t.position.start.offset);
-					// No cache, or it lists no such tag (it may predate one typed just
-					// now): null, so the text scan runs instead.
-					const offsets = found.length > 0 ? found : null;
+					const cache = ctx.app.metadataCache.getFileCache(file);
+					// No cache: null, so the text scan runs instead. A stale one is
+					// caught by removeTagAtOffsets (via cacheEnd) and falls back too.
+					const offsets = cache
+						? (cache.tags ?? [])
+								.filter((t) => normalizeTag(t.tag).toLowerCase() === wanted)
+								.map((t) => t.position.start.offset)
+						: null;
+					const sections = cache?.sections ?? [];
+					const cacheEnd = sections.length > 0 ? sections[sections.length - 1].position.end.offset : undefined;
 					await ctx.app.vault.process(file, (content) => {
 						// processFrontMatter below throws on YAML it can't parse; find that
 						// out now, before the body is written, so a note is never left
 						// half-edited (throwing here cancels this write too).
 						const fm = /^---\r?\n([\s\S]*?)\r?\n---[ \t]*(?:\r?\n|$)/.exec(content);
 						if (fm) parseYaml(fm[1]);
-						return removeTagAtOffsets(content, cleaned, offsets) ?? removeInlineTag(content, cleaned);
+						return removeTagAtOffsets(content, cleaned, offsets, cacheEnd) ?? removeInlineTag(content, cleaned);
 					});
 					await ctx.app.fileManager.processFrontMatter(file, (fm: Record<string, unknown>) => {
 						const next = removeTagFromTags(fm.tags, cleaned);
