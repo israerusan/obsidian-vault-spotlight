@@ -3,13 +3,18 @@ import { renderHighlightedText } from "../search/fuzzy";
 import { getVaultFileKind, iconForFileKind } from "../search/vaultFiles";
 import { iconForSymbolType } from "../search/SymbolSearcher";
 import { buildFileDecorations } from "../core/resultDecorators.mjs";
-import { getAltLabel, getShortcutHints } from "../core/modalCopy.mjs";
+import { iconForAction } from "../core/actionIcons.mjs";
+import { getShortcutHints } from "../core/modalCopy.mjs";
+import { truncateSafe } from "../core/previewWindow.mjs";
 import { capitalize, itemFile, type ResultItem } from "./resultTypes";
 
 export interface ResultRowOptions {
 	isEmptyQuery: boolean;
 	showModifiedTime: boolean;
 	showMatchReasons?: boolean;
+	isPro: boolean;
+	/** The hotkey label Obsidian shows for a command id, or "" when it has none. */
+	hotkeyFor?: (commandId: string) => string;
 }
 
 export function renderResultRow(
@@ -46,7 +51,8 @@ export function renderResultRow(
 				text: badge,
 			});
 		}
-		if (options.showMatchReasons && !options.isEmptyQuery) {
+		// The plain filename match is the default and not worth a badge on every row.
+		if (options.showMatchReasons && !options.isEmptyQuery && decorations.reasonNotable) {
 			titleRow.createSpan({ cls: "vault-spotlight-item-badge is-type", text: decorations.reason });
 		}
 		body.createDiv({ cls: "vault-spotlight-item-meta", text: decorations.meta });
@@ -60,15 +66,13 @@ export function renderResultRow(
 					: "text"
 		);
 		title.setText(item.file.basename);
-		const engineLabel =
-			item.engine === "ripgrep"
-				? "Ripgrep"
-				: item.engine === "canvas"
-					? "Canvas"
-					: item.engine === "base"
-						? "Base"
-						: "Match";
-		titleRow.createSpan({ cls: "vault-spotlight-item-badge", text: `${engineLabel} · L${item.line}` });
+		// The search engine is an implementation detail; only the file-type engines
+		// (canvas/base) say something about the hit, so the rest show just the line.
+		const engineLabel = item.engine === "canvas" ? "Canvas" : item.engine === "base" ? "Base" : "";
+		titleRow.createSpan({
+			cls: "vault-spotlight-item-badge",
+			text: engineLabel ? `${engineLabel} · L${item.line}` : `L${item.line}`,
+		});
 		// Highlight the matched terms in the snippet so the flagship content mode is
 		// as scannable as the filename mode (and matches the preview pane's hit mark).
 		const snippetEl = body.createDiv({ cls: "vault-spotlight-item-snippet" });
@@ -85,8 +89,12 @@ export function renderResultRow(
 	} else if (item.kind === "command") {
 		setIcon(iconWrap, "terminal-square");
 		renderHighlightedText(title, item.name, item.matchIndices);
-		titleRow.createSpan({ cls: "vault-spotlight-item-badge", text: item.isRecent ? "Recent" : "Command" });
-		body.createDiv({ cls: "vault-spotlight-item-meta", text: "Run command" });
+		// Every row here is a command, so only the recency flag is worth a badge; the
+		// row stays a single line.
+		if (item.isRecent) titleRow.createSpan({ cls: "vault-spotlight-item-badge", text: "Recent" });
+		// Like Obsidian's own palette, show the command's hotkey at the row's right edge.
+		const hotkey = options.hotkeyFor?.(item.id) ?? "";
+		if (hotkey) titleRow.createSpan({ cls: "vault-spotlight-item-hotkey", text: hotkey });
 	} else if (item.kind === "symbol") {
 		setIcon(iconWrap, iconForSymbolType(item.symbolType));
 		if (item.symbolType === "heading" && item.level > 1) {
@@ -113,7 +121,6 @@ export function renderResultRow(
 	} else if (item.kind === "folder") {
 		setIcon(iconWrap, "folder");
 		renderHighlightedText(title, item.folder.name, item.matchIndices);
-		titleRow.createSpan({ cls: "vault-spotlight-item-badge", text: "Folder" });
 		body.createDiv({
 			cls: "vault-spotlight-item-meta",
 			text: `${item.folder.path} · ${item.folder.children.length} item${item.folder.children.length === 1 ? "" : "s"}`,
@@ -136,15 +143,29 @@ export function renderResultRow(
 	} else if (item.kind === "workflow") {
 		setIcon(iconWrap, item.isPinned ? "sparkles" : "play-circle");
 		title.setText(item.name);
-		titleRow.createSpan({ cls: "vault-spotlight-item-badge is-phrase", text: item.isStarter ? "Starter workflow" : "Workflow" });
+		// Under the "Workflows" section label (browse) a plain "Workflow" badge only
+		// repeats the heading, so only a starter is marked there.
+		const workflowBadge = options.isEmptyQuery
+			? item.isStarter
+				? "Starter"
+				: ""
+			: item.isStarter
+				? "Starter workflow"
+				: "Workflow";
+		if (workflowBadge) titleRow.createSpan({ cls: "vault-spotlight-item-badge is-phrase", text: workflowBadge });
 		if (item.rankingMode) {
 			titleRow.createSpan({ cls: "vault-spotlight-item-badge is-type", text: item.rankingMode });
 		}
 		body.createDiv({ cls: "vault-spotlight-item-meta", text: `${item.mode}${item.query ? ` · ${item.query}` : ""}` });
 	} else if (item.kind === "action") {
-		setIcon(iconWrap, item.action.requiresPro ? "sparkles" : "bolt");
+		setIcon(iconWrap, iconForAction(item.action.id));
+		// setIcon leaves the tile empty for a name this Obsidian build doesn't ship.
+		if (!iconWrap.firstChild) setIcon(iconWrap, "bolt");
 		title.setText(item.action.name);
-		titleRow.createSpan({ cls: item.action.requiresPro ? "vault-spotlight-item-badge is-phrase" : "vault-spotlight-item-badge", text: item.action.requiresPro ? "Pro action" : "Action" });
+		// Only a locked action needs a marker; for Pro users the badge would be noise.
+		if (item.action.requiresPro && !options.isPro) {
+			titleRow.createSpan({ cls: "vault-spotlight-item-badge is-action", text: "Pro" });
+		}
 		body.createDiv({ cls: "vault-spotlight-item-meta", text: item.action.description });
 	} else if (item.kind === "calc") {
 		row.addClass("is-calc");
@@ -169,13 +190,11 @@ export function renderResultRow(
 	} else if (item.kind === "quickaction") {
 		setIcon(iconWrap, item.icon);
 		title.setText(item.label);
-		titleRow.createSpan({ cls: "vault-spotlight-item-badge is-action", text: "Quick action" });
 		body.createDiv({ cls: "vault-spotlight-item-meta", text: item.description });
 	} else if (item.kind === "snippet") {
 		setIcon(iconWrap, "clipboard-type");
 		renderHighlightedText(title, item.name, item.matchIndices);
-		titleRow.createSpan({ cls: "vault-spotlight-item-badge", text: "Snippet" });
-		body.createDiv({ cls: "vault-spotlight-item-snippet", text: item.body.replace(/\s+/g, " ").slice(0, 120) });
+		body.createDiv({ cls: "vault-spotlight-item-snippet", text: truncateSafe(item.body.replace(/\s+/g, " "), 120) });
 	} else {
 		row.addClass("is-emphasis");
 		setIcon(iconWrap, "file-plus");
@@ -213,6 +232,7 @@ export interface ResultListContext {
 	isEmptyQuery: boolean;
 	showModifiedTime: boolean;
 	showMatchReasons: boolean;
+	hotkeyFor?: (commandId: string) => string;
 }
 
 /**
@@ -260,15 +280,17 @@ export function renderResultList(
 			const check = row.createDiv({ cls: "vault-spotlight-check" });
 			check.setAttr("aria-hidden", "true");
 			check.setAttr("title", "Check for batch actions");
-			if (ctx.checkedPaths.has(file.path)) {
-				setIcon(check, "check");
-			}
+			// Always drawn (CSS hides the glyph while unchecked) so a row checked in
+			// place, without a re-render, shows its tick.
+			setIcon(check, "check");
 		}
 
 		renderResultRow(row, item, {
 			isEmptyQuery: ctx.isEmptyQuery,
 			showModifiedTime: ctx.showModifiedTime,
 			showMatchReasons: ctx.showMatchReasons,
+			isPro: ctx.isPro,
+			hotkeyFor: ctx.hotkeyFor,
 		});
 
 		if (ctx.isPro && item.kind === "file") {
@@ -381,22 +403,23 @@ export function renderStatus(
 ): void {
 	inputEl?.setAttribute("aria-expanded", opts.count > 0 ? "true" : "false");
 	if (!statusEl) return;
-	if (opts.checkedSize > 0) {
-		statusEl.setText(`${opts.checkedSize} checked`);
-		return;
-	}
-	if (opts.count === 0) {
-		// Announce the zero-results transition instead of going silent — the
-		// aria-live region is the only cue a screen-reader user gets.
-		statusEl.setText("No results");
-		return;
-	}
-	statusEl.setText(`${opts.count} result${opts.count === 1 ? "" : "s"}`);
+	// Zero results are announced ("No results") instead of going silent — the
+	// aria-live region is the only cue a screen-reader user gets.
+	const text =
+		opts.checkedSize > 0
+			? `${opts.checkedSize} checked`
+			: opts.count === 0
+				? "No results"
+				: `${opts.count} result${opts.count === 1 ? "" : "s"}`;
+	// Rewriting a live region with identical text makes some screen readers repeat it
+	// on every arrow key.
+	if (statusEl.textContent !== text) statusEl.setText(text);
 }
 
 /** Set the mode badge text and its content/Pro accent class. */
 export function setModeBadge(badgeEl: HTMLElement, text: string, cls: "is-content" | "is-pro" | null): void {
-	badgeEl.setText(text);
+	// The badge is a live region: skip the write when the text is unchanged.
+	if (badgeEl.textContent !== text) badgeEl.setText(text);
 	badgeEl.removeClass("is-content");
 	badgeEl.removeClass("is-pro");
 	if (cls) badgeEl.addClass(cls);
@@ -433,8 +456,9 @@ export function renderEmptyStateInto(resultsEl: HTMLDivElement, icon: string, ti
 export interface FooterShortcutContext {
 	selected: ResultItem | null;
 	defaultNewTab: boolean;
-	isPro: boolean;
 	modifierLabel: string;
+	/** The query box is non-empty (adds the "save search" chip). */
+	hasQuery: boolean;
 }
 
 /** Rebuild the footer's shortcut chips for the selected row's kind. */
@@ -443,14 +467,11 @@ export function renderFooterShortcuts(shortcutsEl: HTMLElement, ctx: FooterShort
 	for (const hint of getShortcutHints({
 		itemKind: ctx.selected?.kind ?? null,
 		defaultNewTab: ctx.defaultNewTab,
-		isPro: ctx.isPro,
 		modifierLabel: ctx.modifierLabel,
+		hasQuery: ctx.hasQuery,
 	})) {
 		addShortcut(shortcutsEl, hint.keys, hint.label);
 	}
-	// The context menu (Alt+Enter) only opens for rows backed by a file — gate the
-	// chip on the same check the handler uses so it's never a dead key.
-	if (ctx.selected && itemFile(ctx.selected)) addShortcut(shortcutsEl, [getAltLabel(ctx.modifierLabel), "↵"], "menu");
 }
 
 function addShortcut(container: HTMLElement, keys: string[], label: string): void {

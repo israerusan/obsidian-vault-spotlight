@@ -4,10 +4,12 @@ import {
 	canSaveSavedWorkflow,
 	createSavedWorkflow,
 	MAX_SAVED_WORKFLOWS,
+	mergeStarterWorkflows,
 	migratedActiveWorkflowId,
 	normalizeSavedWorkflows,
 	resolveSavedWorkflows,
 } from "../src/core/savedWorkflows.mjs";
+import { STARTER_WORKFLOWS } from "../src/core/workflowPresets.mjs";
 
 // A realistic 5-array legacy data.json snapshot.
 const legacy = {
@@ -122,5 +124,24 @@ const unioned = resolveSavedWorkflows(
 assert.equal(unioned.length, 2, "union de-dupes by id (savedWorkflows win)");
 assert.equal(unioned.find((w) => w.id === "s1").name, "Saved", "the savedWorkflows entry wins a collision");
 assert.ok(unioned.some((w) => w.id === "p1"), "a legacy-only preset is included in the union");
+
+// --- mergeStarterWorkflows: starters are appended to a non-empty list ---
+{
+	const mine = [{ id: "mine", name: "Mine", query: "todo", mode: "files" }];
+	const first = mergeStarterWorkflows(mine, STARTER_WORKFLOWS);
+	const starterCount = normalizeSavedWorkflows(STARTER_WORKFLOWS).length;
+	assert.ok(starterCount > 0);
+	assert.equal(first.added, starterCount, "every starter is appended");
+	assert.equal(first.list.length, 1 + starterCount);
+	assert.deepEqual(first.list[0], normalizeSavedWorkflows(mine)[0], "the user's row stays first and unchanged");
+
+	const second = mergeStarterWorkflows(first.list, STARTER_WORKFLOWS);
+	assert.equal(second.added, 0, "a second load adds nothing");
+	assert.deepEqual(second.list, first.list, "and leaves the list identical");
+
+	const fromEmpty = mergeStarterWorkflows([], STARTER_WORKFLOWS);
+	assert.deepEqual(fromEmpty.list, normalizeSavedWorkflows(STARTER_WORKFLOWS), "an empty list becomes exactly the starters");
+	assert.equal(fromEmpty.added, starterCount);
+}
 
 console.log("saved-workflows tests passed");

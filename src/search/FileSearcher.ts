@@ -170,10 +170,16 @@ export class FileSearcher {
 
 			if (ranking.preferOpenFiles && options.openPaths?.has(file.path)) score += 400;
 
-			const fr = options.frecency?.[file.path];
+			// Own-key read: a note named "constructor" must not pick up an inherited value.
+			const fr =
+				options.frecency && Object.prototype.hasOwnProperty.call(options.frecency, file.path)
+					? options.frecency[file.path]
+					: undefined;
 			if (fr) {
-				const freqBoost = Math.min(300, fr.count * 15);
-				const ageDays = (Date.now() - fr.last) / 86400000;
+				// No negative or unbounded count, and no negative age: an entry dated in
+				// the future (a device whose clock ran ahead) must not grow the boost.
+				const freqBoost = Math.min(300, Math.max(0, fr.count) * 15);
+				const ageDays = Math.max(0, Date.now() - fr.last) / 86400000;
 				const recencyBoost = Math.max(0, 60 - Math.floor(ageDays) * 2);
 				const weight = isBrowseMode || isFilterOnly ? 1 : boosts.frecencyWeight;
 				score += Math.floor((freqBoost + recencyBoost) * weight);
@@ -259,15 +265,18 @@ export class FileSearcher {
 			primaryMatch = "filters";
 		} else {
 			let matched = true;
+			let basenameHit = false;
 			for (const token of searchTokens) {
 				const basenameMatch = fuzzyMatch(token, basename, { ignoreDiacritics: ranking.ignoreDiacritics });
 				if (basenameMatch) {
 					score += basenameMatch.score + boosts.basename;
-					primaryMatch = "filename";
+					basenameHit = true;
 					indices.push(...basenameMatch.indices);
 					continue;
 				}
-				const pathMatch = fuzzyMatch(token, file.path, { ignoreDiacritics: ranking.ignoreDiacritics });
+				// Typo tolerance is for names: on a whole path it would let a folder one
+				// edit from the query match every file inside it.
+				const pathMatch = fuzzyMatch(token, file.path, { ignoreDiacritics: ranking.ignoreDiacritics, typos: false });
 				const aliasHit = this.aliasMatches(file, token, ranking.ignoreDiacritics);
 				if (!pathMatch && !aliasHit) {
 					matched = false;
@@ -275,14 +284,13 @@ export class FileSearcher {
 				}
 				if (aliasHit) {
 					aliasMatched = true;
-					primaryMatch = "alias";
 					score += boosts.alias;
 				} else if (pathMatch) {
-					if (primaryMatch !== "filename") primaryMatch = "path";
 					score += Math.floor(pathMatch.score / 2) + boosts.path;
 				}
 			}
 			if (!matched) score = 0;
+			else primaryMatch = aliasMatched ? "alias" : basenameHit ? "filename" : "path";
 		}
 
 		if (score <= 0) return null;
@@ -301,6 +309,8 @@ export class FileSearcher {
 	}
 
 	private matchesFilters(file: TFile, clause: FileSearchClause): boolean {
+		// Nothing to filter on: skip the metadata-cache read entirely.
+		if (clause.tags.length === 0 && clause.properties.length === 0) return true;
 		if (file.extension !== "md") {
 			return clause.tags.length === 0 && clause.properties.length === 0;
 		}

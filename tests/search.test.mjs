@@ -177,4 +177,140 @@ assert.deepEqual(parseContentQuery('"unclosed phr').groups, [["unclosed phr"]], 
 assert.deepEqual(parseContentQuery('say"hi').groups, [['say"hi']], "mid-word quote stays literal");
 assert.deepEqual(parseContentQuery('""').groups, [], "empty quotes -> no groups");
 
+// --- Contiguous-run highlight (S4) ---
+// The query occurring as a run wins over the leftmost scattered letters, and the
+// run scores at least what the scattered alignment did.
+assert.deepEqual(
+	fuzzyMatch("plan", "Project launch plan").indices,
+	[15, 16, 17, 18],
+	"'plan' highlights the word 'plan', not P..l a..n scattered over three words"
+);
+{
+	const stripe = fuzzyMatch("api", "Stripe payment API");
+	const rapid = fuzzyMatch("api", "Rapid prototyping");
+	assert.ok(stripe && rapid && stripe.score > rapid.score, "'api' ranks the note containing the word API above a scattered match");
+	assert.deepEqual(stripe.indices, [15, 16, 17], "'api' highlights the API word");
+	// A word-start occurrence beats an earlier mid-word one.
+	assert.deepEqual(fuzzyMatch("plan", "explanation plan").indices, [12, 13, 14, 15], "a word-start run is preferred over a mid-word one");
+	// Only a scattered subsequence exists: unchanged leftmost alignment.
+	assert.deepEqual(fuzzyMatch("tmn", "Team Meeting Notes").indices, [0, 3, 10], "no contiguous run: leftmost alignment kept");
+	// Typo results still carry no indices.
+	assert.deepEqual(fuzzyMatch("dashbaord", "Dashboard").indices, [], "typo match keeps indices: []");
+}
+
+// --- typos: false (S6) ---
+assert.equal(fuzzyMatch("test", "Rest API/Auth.md", { typos: false }), null, "typos:false returns null instead of a typo match");
+assert.ok(fuzzyMatch("test", "Rest API/Auth.md"), "…while the default still tolerates the one-edit folder name");
+assert.ok(fuzzyMatch("dashbaord", "Dashboard"), "default typo tolerance is unchanged");
+assert.ok(fuzzyMatch("api", "Rest API/Auth.md", { typos: false }), "typos:false still matches a real subsequence");
+{
+	// Greek and Turkish matching stays intact on the optimised paths.
+	const sigma = fuzzyMatch("οδοσ", "ΟΔΟΣ");
+	assert.ok(sigma && sigma.indices.length === 4, "Greek final sigma: ΟΔΟΣ matches οδοσ");
+	const istanbul = fuzzyMatch("stan", String.fromCharCode(0x130) + "stanbul");
+	assert.deepEqual(istanbul.indices, [1, 2, 3, 4], "Turkish İ keeps highlights aligned");
+}
+
+// --- Differential: new allocation-free typoFallback / lowerWithMap vs the old ones ---
+{
+	const { typoFallbackInternal, lowerWithMapInternal, boundedLevenshtein } = await import("../src/core/fuzzy.mjs");
+
+	// Reference copies of the implementations this replaced, verbatim.
+	const refFoldFinalSigma = (s) => (s.indexOf("ς") === -1 ? s : s.replace(/ς/g, "σ"));
+	const refTypoFallback = (q, text) => {
+		if (q.length < 4) return null;
+		const tolerance = q.length <= 5 ? 1 : q.length <= 9 ? 2 : 3;
+		let best = Infinity;
+		for (const word of text.toLowerCase().split(/[\s\-_/]+/)) {
+			if (!word) continue;
+			if (Math.abs(word.length - q.length) > tolerance) continue;
+			const d = boundedLevenshtein(q, word, tolerance);
+			if (d < best) best = d;
+			if (best === 0) break;
+		}
+		if (best > tolerance) return null;
+		return { score: Math.max(1, 8 - best * 2), indices: [] };
+	};
+	const NON_ASCII = /[^\x00-\x7f]/;
+	const refLowerWithMap = (value) => {
+		const str = String(value);
+		const bulk = str.toLowerCase();
+		if (bulk.length === str.length && !NON_ASCII.test(str)) return { folded: bulk, map: null };
+		let folded = "";
+		const map = [];
+		for (let i = 0; i < str.length; i++) {
+			const piece = refFoldFinalSigma(str[i].toLowerCase());
+			for (let j = 0; j < piece.length; j++) {
+				folded += piece[j];
+				map.push(i);
+			}
+		}
+		return { folded, map };
+	};
+
+	let seed = 20270101;
+	const rnd = (n) => {
+		seed = (Math.imul(seed, 1664525) + 1013904223) >>> 0;
+		return Math.floor((seed / 4294967296) * n);
+	};
+	// Mixed ASCII, accented (precomposed and decomposed), Greek incl. final sigma,
+	// Turkish dotted/dotless i, sharp s, and every separator kind.
+	const alphabet = [
+		..."abcdeiost",
+		..."ABCDEIOST",
+		"é", "É", "é", "ä", "ñ",
+		"α", "ο", "σ", "ς", "Σ", "Δ",
+		"İ", "ı", "ß", "ẞ",
+		"東", "京",
+	];
+	const separators = [" ", "-", "_", "/", "\t", " ", "　", "  ", "-"];
+	const randomWord = () => {
+		let w = "";
+		for (let n = 2 + rnd(7); n > 0; n--) w += alphabet[rnd(alphabet.length)];
+		return w;
+	};
+	const randomText = () => {
+		let t = randomWord();
+		for (let n = rnd(5); n > 0; n--) t += separators[rnd(separators.length)] + randomWord();
+		return t;
+	};
+	// One random edit (substitute / delete / insert) of a word.
+	const mutate = (w) => {
+		const chars = Array.from(w);
+		const at = rnd(chars.length + 1);
+		const kind = rnd(3);
+		if (kind === 0 && at < chars.length) chars[at] = alphabet[rnd(alphabet.length)];
+		else if (kind === 1 && at < chars.length) chars.splice(at, 1);
+		else chars.splice(at, 0, alphabet[rnd(alphabet.length)]);
+		return chars.join("");
+	};
+
+	let pairs = 0;
+	let hits = 0;
+	for (let n = 0; n < 25000; n++) {
+		const original = randomText();
+		// The fallback only ever sees already-lowercased, sigma-folded text.
+		const text = refLowerWithMap(original).folded;
+		const words = text.split(/[\s\-_/]+/).filter(Boolean);
+		let q = words.length ? words[rnd(words.length)] : randomWord();
+		for (let e = rnd(4); e > 0; e--) q = mutate(q);
+		if (rnd(5) === 0) q = randomWord();
+		q = refFoldFinalSigma(q.toLowerCase());
+		const want = refTypoFallback(q, text);
+		const got = typoFallbackInternal(q, text);
+		assert.deepEqual(got, want, `typoFallback mismatch for q=${JSON.stringify(q)} text=${JSON.stringify(text)}`);
+		pairs++;
+		if (want) hits++;
+
+		// lowerWithMap: same folded string; a null map means identity.
+		const a = refLowerWithMap(original);
+		const b = lowerWithMapInternal(original);
+		assert.equal(b.folded, a.folded, `lowerWithMap folded mismatch for ${JSON.stringify(original)}`);
+		const ident = (r) => r.map ?? Array.from({ length: r.folded.length }, (_, i) => i);
+		assert.deepEqual(ident(b), ident(a), `lowerWithMap index map mismatch for ${JSON.stringify(original)}`);
+	}
+	assert.ok(pairs >= 20000, "differential covered at least 20,000 pairs");
+	assert.ok(hits > 2000 && hits < pairs, `differential is non-trivial (${hits} typo hits of ${pairs})`);
+}
+
 console.log("search tests passed");

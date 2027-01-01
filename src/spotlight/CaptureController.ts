@@ -1,7 +1,7 @@
 import { App, MarkdownView, Notice, TFile, moment, normalizePath } from "obsidian";
 import type VaultSpotlightPlugin from "../main";
 import { fillDailyTemplate } from "../core/dailyTemplate.mjs";
-import { insertCapture } from "../core/capture.mjs";
+import { captureNotePath, insertCapture } from "../core/capture.mjs";
 import { expandSnippet } from "../core/snippets.mjs";
 import { copyToClipboard } from "./batchOps";
 import type { ResultItem } from "./resultTypes";
@@ -39,7 +39,7 @@ export class CaptureController {
 	}
 
 	/** Daily-note folder + moment format + template from core or Periodic Notes. */
-	dailyNoteConfig(): { folder: string; format: string; template: string } {
+	dailyNoteConfig(): { folder: string; format: string; template: string; periodic: boolean } {
 		const internal = (
 			this.app as unknown as {
 				internalPlugins?: {
@@ -55,6 +55,7 @@ export class CaptureController {
 				folder: (opts.folder ?? "").trim(),
 				format: (opts.format || "YYYY-MM-DD").trim(),
 				template: (opts.template ?? "").trim(),
+				periodic: false,
 			};
 		}
 		const periodic = (
@@ -68,13 +69,24 @@ export class CaptureController {
 				folder: (pd.folder ?? "").trim(),
 				format: (pd.format || "YYYY-MM-DD").trim(),
 				template: (pd.template ?? "").trim(),
+				periodic: true,
 			};
 		}
-		return { folder: "", format: "YYYY-MM-DD", template: "" };
+		return { folder: "", format: "YYYY-MM-DD", template: "", periodic: false };
 	}
 
 	resolveDatePath(ms: number): { path: string; exists: boolean } {
-		const { folder, format } = this.dailyNoteConfig();
+		const config = this.dailyNoteConfig();
+		const { format } = config;
+		let folder = config.folder;
+		// Core Daily notes with no folder set creates the note wherever "Default
+		// location for new notes" points; Periodic Notes uses the vault root.
+		if (!folder && !config.periodic) {
+			const parent = (
+				this.app.fileManager as unknown as { getNewFileParent?: (sourcePath: string) => { path: string } | null }
+			).getNewFileParent?.("");
+			if (parent && parent.path !== "/") folder = parent.path;
+		}
 		const name = formatMoment(ms).format(format);
 		const path = normalizePath(folder ? `${folder}/${name}.md` : `${name}.md`);
 		const exists = this.app.vault.getAbstractFileByPath(path) instanceof TFile;
@@ -152,9 +164,14 @@ export class CaptureController {
 		}
 		const settings = this.host.plugin.settings;
 		const now = Date.now();
+		// Test the inbox path for emptiness BEFORE normalizePath: in Obsidian
+		// normalizePath("") returns "/", which would slip past a check made after it.
+		const inboxPath = captureNotePath(settings.captureInboxPath);
 		const path =
 			item.target === "inbox"
-				? normalizePath(settings.captureInboxPath.trim())
+				? inboxPath
+					? normalizePath(inboxPath)
+					: ""
 				: this.resolveDatePath(now).path;
 		if (!path) {
 			new Notice("Vault Spotlight: no capture target configured.");
@@ -173,17 +190,18 @@ export class CaptureController {
 				const initial = item.target === "daily" ? await this.dailyTemplateContent(now) : "";
 				file = await this.app.vault.create(path, initial);
 			}
-			if (file instanceof TFile) {
-				// vault.process is an atomic read-modify-write, so a sync or another
-				// plugin writing the note between our read and write can't be clobbered
-				// (same pattern batchOps uses).
-				const opts = {
-					mode: settings.isPro ? settings.captureMode : "append",
-					heading: settings.isPro ? settings.captureHeading : "",
-				};
-				await this.app.vault.process(file, (existing) => insertCapture(existing, text, opts));
-				new Notice(`Vault Spotlight: captured to ${file.basename}.`);
-			}
+			// The path exists but is a folder (or the create returned nothing
+			// usable): fail loudly so the catch below reports it and keeps the text.
+			if (!(file instanceof TFile)) throw new Error(`capture target ${path} is not a note`);
+			// vault.process is an atomic read-modify-write, so a sync or another
+			// plugin writing the note between our read and write can't be clobbered
+			// (same pattern batchOps uses).
+			const opts = {
+				mode: settings.isPro ? settings.captureMode : "append",
+				heading: settings.isPro ? settings.captureHeading : "",
+			};
+			await this.app.vault.process(file, (existing) => insertCapture(existing, text, opts));
+			new Notice(`Vault Spotlight: captured to ${file.basename}.`);
 		} catch (err) {
 			console.error("[VaultSpotlight] capture failed", err);
 			// The modal is already closed, so the notice carries the text: a failed

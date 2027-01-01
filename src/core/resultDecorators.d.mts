@@ -15,6 +15,8 @@ export interface FileDecorations {
 	badges: string[];
 	meta: string;
 	reason: string;
+	/** False for the plain "Matched filename" reason, true for any other. */
+	reasonNotable: boolean;
 }
 
 export function buildFileDecorations(input: FileDecorationInput): FileDecorations;

@@ -1,5 +1,6 @@
 import { Notice, Plugin, TFile, normalizePath } from "obsidian";
 import { SerialWriter, loadSettingsFile } from "./settingsStore";
+import { hasUserContent } from "./core/settingsAdoption.mjs";
 import {
 	DEFAULT_SETTINGS,
 	MAX_CUSTOM_SEARCHES,
@@ -183,10 +184,16 @@ export default class VaultSpotlightPlugin extends Plugin {
 		this.api = this.createApi();
 		(window as unknown as Record<string, unknown>).vaultSpotlight = this.api;
 
-		this.addSettingTab(new VaultSpotlightSettingTab(this.app, this));
+		this.settingsTab = new VaultSpotlightSettingTab(this.app, this);
+		this.addSettingTab(this.settingsTab);
 	}
 
 	onunload(): void {
+		this.unloaded = true;
+		if (this.externalRetry !== null) {
+			window.clearTimeout(this.externalRetry);
+			this.externalRetry = null;
+		}
 		// Close any open modal so its self-managed metadataCache listener and
 		// pending focus timers are released with the plugin.
 		this.activeSpotlight?.close();
@@ -207,6 +214,8 @@ export default class VaultSpotlightPlugin extends Plugin {
 	private createApi(): VaultSpotlightApi {
 		return {
 			open: (query = "", mode = "files") => {
+				// The object outlives the plugin in other scripts' references.
+				if (this.unloaded) return;
 				// Coerce the query: external callers can pass a non-string (number,
 				// object) into this documented, stable contract, and the modal's
 				// downstream .trim()/string ops would throw on it.
@@ -217,7 +226,7 @@ export default class VaultSpotlightPlugin extends Plugin {
 				// Content search is a Pro feature; the API honors the same gate and
 				// resolves [] on the free tier (the documented contract — no console
 				// noise on a normal, non-error code path).
-				if (!this.settings.isPro) {
+				if (this.unloaded || !this.settings.isPro) {
 					return [];
 				}
 				// Same coercion as open(): a non-string from an external caller would
@@ -436,6 +445,16 @@ export default class VaultSpotlightPlugin extends Plugin {
 			void this.saveSettings();
 			return false;
 		}
+		// Adding past the cap would silently drop the oldest star (a batch star of
+		// 60 results would wipe 20 hand-picked ones): refuse and say so instead.
+		if (this.settings.starredPaths.length >= this.settings.maxStarred) {
+			const now = Date.now();
+			if (now - this.lastStarLimitNotice > 5000) {
+				this.lastStarLimitNotice = now;
+				new Notice(`Vault Spotlight: you can star up to ${this.settings.maxStarred} files. Unstar one first.`);
+			}
+			return false;
+		}
 		const starred = this.settings.starredPaths.filter((p) => p !== path);
 		starred.unshift(path);
 		this.settings.starredPaths = starred.slice(0, this.settings.maxStarred);
@@ -448,10 +467,19 @@ export default class VaultSpotlightPlugin extends Plugin {
 	}
 
 	private untrackPath(path: string): void {
+		// Every vault delete lands here (a folder of 300 notes is 300 calls): an
+		// untracked path must not rewrite data.json.
+		if (
+			!this.settings.recentPaths.includes(path) &&
+			!this.settings.starredPaths.includes(path) &&
+			!Object.prototype.hasOwnProperty.call(this.settings.fileFrecency, path)
+		) {
+			return;
+		}
 		this.settings.recentPaths = this.settings.recentPaths.filter((p) => p !== path);
 		this.settings.starredPaths = this.settings.starredPaths.filter((p) => p !== path);
 		delete this.settings.fileFrecency[path];
-		void this.saveSettings();
+		this.scheduleSave();
 	}
 
 	private renamePath(oldPath: string, newPath: string): void {
@@ -459,8 +487,12 @@ export default class VaultSpotlightPlugin extends Plugin {
 		this.settings.recentPaths = swap(this.settings.recentPaths);
 		this.settings.starredPaths = swap(this.settings.starredPaths);
 		const fr = this.settings.fileFrecency;
-		if (fr[oldPath]) {
-			fr[newPath] = fr[oldPath];
+		// Own-key check, and never a "__proto__" target: an inherited member like
+		// "constructor" must not be copied into the map. The old entry is dropped
+		// either way, so a rename to "__proto__" loses the entry instead of leaving
+		// it under a path that no longer exists.
+		if (Object.prototype.hasOwnProperty.call(fr, oldPath)) {
+			if (newPath !== "__proto__") fr[newPath] = fr[oldPath];
 			delete fr[oldPath];
 		}
 		this.scheduleSave();
@@ -501,10 +533,17 @@ export default class VaultSpotlightPlugin extends Plugin {
 		return true;
 	}
 
+	/** Why the current key was rejected, or "". In memory only, never persisted. */
+	licenseError = "";
+
 	async refreshLicense(persistUnchanged = false): Promise<boolean> {
 		// The decision (next state + whether to persist / resync commands) is pure
 		// and unit-tested in core/licenseTransition; this method just applies it.
 		const verifyResult = this.settings.licenseKey ? LicenseManager.verify(this.settings.licenseKey) : null;
+		this.licenseError =
+			this.settings.licenseKey && verifyResult && !verifyResult.valid
+				? verifyResult.error || "This key is not valid."
+				: "";
 		const transition = resolveLicenseTransition(
 			{ isPro: this.settings.isPro, email: this.settings.licenseEmail },
 			this.settings.licenseKey,
@@ -515,7 +554,8 @@ export default class VaultSpotlightPlugin extends Plugin {
 		this.settings.licenseEmail = transition.email;
 		// Pro activated this session: fold legacy rows now, not at the next load.
 		const folded = transition.isPro ? this.foldLegacyWorkflows() : false;
-		if (transition.persist || folded) await this.saveSettings();
+		const retired = this.retireHiddenActiveProfile();
+		if (transition.persist || folded || retired) await this.saveSettings();
 		if (transition.syncCommands) this.syncCustomSearchCommands();
 		return transition.changed;
 	}
@@ -538,7 +578,98 @@ export default class VaultSpotlightPlugin extends Plugin {
 	}
 
 	async loadSettings(): Promise<void> {
-		const data: unknown = await this.readStoredSettings();
+		this.applyStoredSettings(await this.readStoredSettings());
+		this.settingsLoaded = true;
+	}
+
+	/**
+	 * Obsidian calls this when data.json changes on disk outside this instance
+	 * (Obsidian Sync or any sync client delivering another device's save). Without
+	 * it memory stays stale and the next scheduled save writes the old state over
+	 * the synced file.
+	 *
+	 * Invariants: this path never writes a backup file, never loads defaults,
+	 * never shows a notice, and never saves on its own (`refreshLicense` saves
+	 * only when the verified status differs from the file). A file it cannot read
+	 * or parse is left alone: a half-written file is normal while a sync client is
+	 * writing, and gets one more look shortly after.
+	 */
+	async onExternalSettingsChange(): Promise<void> {
+		await this.adoptExternalSettings(false);
+	}
+
+	private async adoptExternalSettings(isRetry: boolean): Promise<void> {
+		// Obsidian registers the plugin before awaiting onload, so the hook can fire
+		// before the first load has finished; that load owns memory until it is done.
+		if (this.unloaded || this.holdWrites || !this.settingsLoaded) return;
+		const dir = this.settingsDir();
+		if (!dir) return;
+		const seq = ++this.externalSeq;
+		let text: string;
+		try {
+			text = await this.app.vault.adapter.read(`${dir}/data.json`);
+		} catch {
+			if (!isRetry) this.retryExternalSettings();
+			return;
+		}
+		// A newer notification owns the result.
+		if (this.unloaded || seq !== this.externalSeq) return;
+		// Our own write coming back.
+		if (text === this.lastSettingsText || text === this.writingSettingsText) return;
+		// A write of ours is in flight and will land after this file, so there is
+		// nothing to adopt now. But another device's file may have replaced ours in
+		// that window, so look again once the write settles.
+		if (this.writingSettingsText !== null) {
+			this.externalRecheck = true;
+			return;
+		}
+		let data: unknown;
+		try {
+			data = JSON.parse(text);
+		} catch {
+			if (!isRetry) this.retryExternalSettings();
+			return;
+		}
+		if (data === null || typeof data !== "object" || Array.isArray(data)) return;
+		// A fresh install on another device writes an all-defaults file, and a sync
+		// client delivers it here. Adopting it would wipe this device's workflows,
+		// stars and license key, and the next save would make that permanent. Keep
+		// memory and let this device's state go back to the file.
+		if (!hasUserContent(data) && hasUserContent(this.settings)) {
+			this.scheduleSave();
+			return;
+		}
+		// Cancel WITHOUT flushing: a flush would write the stale state this method
+		// exists to stop.
+		if (this.saveTimer !== null) {
+			window.clearTimeout(this.saveTimer);
+			this.saveTimer = null;
+		}
+		const before = this.savedWorkflowCommandSources();
+		this.applyStoredSettings(data);
+		this.lastSettingsText = text;
+		for (const source of before) this.unregisterSavedWorkflowCommand(source.id);
+		await this.refreshLicense();
+		// The plugin may have been disabled during the await above.
+		if (this.unloaded) return;
+		if (this.settings.isPro) this.registerSavedWorkflowCommands();
+		this.contentSearcher?.setRipgrepCommand(this.settings.ripgrepCommand);
+		// Obsidian's own redraw is disabled (see the tab's update()), so show what
+		// was adopted when the tab is on screen.
+		const tab = this.settingsTab;
+		if (tab?.containerEl.isConnected) tab.display();
+	}
+
+	/** One more look at data.json a second later; it never re-arms itself. */
+	private retryExternalSettings(): void {
+		if (this.externalRetry !== null) window.clearTimeout(this.externalRetry);
+		this.externalRetry = window.setTimeout(() => {
+			this.externalRetry = null;
+			void this.adoptExternalSettings(true);
+		}, 1000);
+	}
+
+	private applyStoredSettings(data: unknown): void {
 		const loaded =
 			data !== null && typeof data === "object" ? (data as Partial<VaultSpotlightSettings>) : {};
 		// Strip a JSON-injected "__proto__" key before the assign below. JSON.parse
@@ -551,6 +682,12 @@ export default class VaultSpotlightPlugin extends Plugin {
 			delete (loaded as Record<string, unknown>)["__proto__"];
 		}
 		this.settings = Object.assign({}, DEFAULT_SETTINGS, loaded);
+		// The purchase link is not user-editable, so a stored value can only be an
+		// out-of-date default from an earlier release.
+		this.settings.purchaseUrl = DEFAULT_SETTINGS.purchaseUrl;
+		// Used as strings everywhere; a hand-edited non-string would make onload throw.
+		if (typeof this.settings.licenseKey !== "string") this.settings.licenseKey = "";
+		if (typeof this.settings.licenseEmail !== "string") this.settings.licenseEmail = "";
 
 		// A hand-edited "isPro": "false" is truthy; only a real true counts (the
 		// license check at startup re-derives it anyway, but the migration below
@@ -686,10 +823,22 @@ export default class VaultSpotlightPlugin extends Plugin {
 		} else {
 			this.foldLegacyWorkflows();
 		}
+		this.retireHiddenActiveProfile();
 
 		// Enforce caps against what was loaded from disk.
 		this.settings.recentPaths = this.settings.recentPaths.slice(0, this.settings.maxRecent);
 		this.settings.starredPaths = this.settings.starredPaths.slice(0, this.settings.maxStarred);
+	}
+
+	/** A legacy profile that has been folded into savedWorkflows has no row left to
+	 * clear it from, so it must not stay active: its scope would override the
+	 * global search settings with nothing on screen to say why. The scope itself
+	 * stays available as the folded workflow. */
+	private retireHiddenActiveProfile(): boolean {
+		const id = this.settings.activeProfileId;
+		if (!id || !this.settings.savedWorkflows.some((w) => w.id === id)) return false;
+		this.settings.activeProfileId = "";
+		return true;
 	}
 
 	private scheduleSave(): void {
@@ -719,6 +868,23 @@ export default class VaultSpotlightPlugin extends Plugin {
 	private settingsWriter: SerialWriter | null = null;
 	/** Throttles the save-failure notice: a failing disk fails every save. */
 	private lastSaveFailureNotice = 0;
+	/** Text of the data.json write in flight, and of the last one that landed. A
+	 * change notification whose file matches either is our own write coming back. */
+	private writingSettingsText: string | null = null;
+	private lastSettingsText: string | null = null;
+	/** Orders overlapping external reads: only the newest may be applied. */
+	private externalSeq = 0;
+	private externalRetry: number | null = null;
+	/** Set when a notification arrived while a write of ours was in flight; the
+	 * write's completion looks at data.json again. */
+	private externalRecheck = false;
+	/** False until the first loadSettings() finishes: the hook can fire earlier. */
+	private settingsLoaded = false;
+	/** The tab registered in onload, redrawn when an outside change is adopted. */
+	private settingsTab: VaultSpotlightSettingTab | null = null;
+	private unloaded = false;
+	/** Throttles the star-limit notice: a batch star would otherwise show one per file. */
+	private lastStarLimitNotice = 0;
 	/** Fallback chain for hosts without a plugin folder (tests). */
 	private savePromise: Promise<void> = Promise.resolve();
 
@@ -736,8 +902,16 @@ export default class VaultSpotlightPlugin extends Plugin {
 	private async readStoredSettings(): Promise<unknown> {
 		const dir = this.settingsDir();
 		if (!dir) return this.loadData();
-		const outcome = await loadSettingsFile(this.app.vault.adapter, dir, Date.now());
-		if (outcome.kind === "ok") return outcome.data;
+		// A parse failure gets one more read: the file may simply be mid-write.
+		const outcome = await loadSettingsFile(this.app.vault.adapter, dir, Date.now(), {
+			wait: (ms) => new Promise((resolve) => window.setTimeout(resolve, ms)),
+		});
+		if (outcome.kind === "ok") {
+			// The loaded bytes are this device's own state: a change notification for
+			// a byte-identical file must not be mistaken for an outside change.
+			if (outcome.text !== undefined) this.lastSettingsText = outcome.text;
+			return outcome.data;
+		}
 		console.error("[VaultSpotlight] could not read settings", outcome.error);
 		if (outcome.kind === "recovered") {
 			new Notice(
@@ -767,7 +941,21 @@ export default class VaultSpotlightPlugin extends Plugin {
 		// never rejects to its callers (mostly UI handlers): the failure is
 		// reported here instead of vanishing.
 		const adapter = this.app.vault.adapter;
-		this.settingsWriter ??= new SerialWriter((data) => adapter.write(`${dir}/data.json`, data));
+		this.settingsWriter ??= new SerialWriter(async (data) => {
+			this.writingSettingsText = data;
+			try {
+				await adapter.write(`${dir}/data.json`, data);
+				this.lastSettingsText = data;
+			} finally {
+				this.writingSettingsText = null;
+				// A notification that arrived mid-write was set aside; look at the file
+				// now that ours has settled (our own text is recognised and ignored).
+				if (this.externalRecheck) {
+					this.externalRecheck = false;
+					void this.adoptExternalSettings(false);
+				}
+			}
+		});
 		try {
 			await this.settingsWriter.write(() => JSON.stringify(this.settings, null, 2));
 		} catch (err) {

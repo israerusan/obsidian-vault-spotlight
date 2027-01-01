@@ -17,6 +17,12 @@ export const DEFAULT_ESCAPE_CHAR: string;
 export function normalizeModePrefixes(raw: unknown): ModePrefixMap;
 export function normalizeEscapeChar(raw: unknown): string;
 export function reconcileEscapeChar(escapeChar: unknown, modePrefixes: Partial<ModePrefixMap> | null | undefined): string;
+export function applyPrefixEdit(
+	basePrefixes: Partial<ModePrefixMap> | null | undefined,
+	baseEscape: unknown,
+	key: TriggeredMode,
+	value: string
+): { prefixes: ModePrefixMap; escapeChar: string };
 
 export function detectModeFromPrefix(
 	raw: string,

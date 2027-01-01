@@ -5,8 +5,10 @@
  */
 
 // The closing `---` must be a line of its own (end of line or end of file), so
-// a "---bar" line isn't mistaken for the closer.
-const FRONTMATTER = /^---\r?\n[\s\S]*?\r?\n---[ \t]*(?:\r?\n|$)/;
+// a "---bar" line isn't mistaken for the closer. The body is optional (lazily) so
+// an empty `---` / `---` block closes at the second rule rather than a later one,
+// and a leading byte-order mark still counts as the start of the note.
+const FRONTMATTER = /^\uFEFF?---\r?\n(?:[\s\S]*?\r?\n)??---[ \t]*(?:\r?\n|$)/;
 
 /** Normalize a heading string ("## Log", "log") to its comparable text. */
 function headingText(line) {
@@ -41,25 +43,26 @@ function fencedLines(lines) {
 }
 
 /** Append `text` to the end of `existing`, guaranteeing clean separation. */
-function appendToEnd(existing, text) {
-	if (existing.trim().length === 0) return `${text}\n`;
+function appendToEnd(existing, text, eol = "\n") {
+	if (existing.trim().length === 0) return `${text}${eol}`;
 	const trimmedEnd = existing.replace(/\s*$/, "");
-	return `${trimmedEnd}\n${text}\n`;
+	return `${trimmedEnd}${eol}${text}${eol}`;
 }
 
 /** Insert `text` at the top, after a YAML frontmatter block if one exists. */
-function prependToTop(existing, text) {
+function prependToTop(existing, text, eol = "\n") {
+	const startsWithBreak = (s) => s.startsWith("\n") || s.startsWith("\r\n");
 	const fm = existing.match(FRONTMATTER);
 	if (fm) {
 		// A note that ends right at the closing `---` (no trailing newline) must
 		// still get the capture on its own line, or the closer becomes "---text"
 		// and the frontmatter stops parsing.
-		const head = fm[0].endsWith("\n") ? fm[0] : `${fm[0]}\n`;
+		const head = fm[0].endsWith("\n") ? fm[0] : `${fm[0]}${eol}`;
 		const rest = existing.slice(fm[0].length);
-		if (rest.length === 0) return `${head}${text}\n`;
-		return `${head}${text}\n${rest.startsWith("\n") ? "" : "\n"}${rest}`;
+		if (rest.length === 0) return `${head}${text}${eol}`;
+		return `${head}${text}${eol}${startsWithBreak(rest) ? "" : eol}${rest}`;
 	}
-	return `${text}\n${existing.startsWith("\n") ? "" : "\n"}${existing}`;
+	return `${text}${eol}${startsWithBreak(existing) ? "" : eol}${existing}`;
 }
 
 /**
@@ -67,7 +70,7 @@ function prependToTop(existing, text) {
  * is missing, the capture is appended under a freshly created heading so it is
  * never silently dropped.
  */
-function insertUnderHeading(existing, text, heading) {
+function insertUnderHeading(existing, text, heading, eol = "\n") {
 	const wanted = heading.replace(/^#+\s*/, "").trim().toLowerCase();
 	const lines = existing.split("\n");
 	// YAML comments ("# Log") inside the frontmatter look like headings. Mark the
@@ -89,8 +92,8 @@ function insertUnderHeading(existing, text, heading) {
 		}
 	}
 	if (headingLine === -1) {
-		const withHeading = appendToEnd(existing, `## ${heading.replace(/^#+\s*/, "").trim()}`);
-		return appendToEnd(withHeading.replace(/\n$/, ""), text);
+		const withHeading = appendToEnd(existing, `## ${heading.replace(/^#+\s*/, "").trim()}`, eol);
+		return appendToEnd(withHeading.replace(/\r?\n$/, ""), text, eol);
 	}
 
 	// Find the end of the section: the next heading of the same or higher level
@@ -107,8 +110,12 @@ function insertUnderHeading(existing, text, heading) {
 	// Trim trailing blank lines inside the section, then insert.
 	let insertAt = end;
 	while (insertAt > headingLine + 1 && lines[insertAt - 1].trim() === "") insertAt--;
-	lines.splice(insertAt, 0, text);
-	return lines.join("\n").replace(/\s*$/, "") + "\n";
+	// Lines keep their trailing "\r" (split on "\n" only), so the inserted line
+	// carries its own in a CRLF note. The last line of a note with no trailing
+	// newline has none, so give it one or the join below writes a bare "\n".
+	if (eol === "\r\n" && insertAt > 0 && !lines[insertAt - 1].endsWith("\r")) lines[insertAt - 1] += "\r";
+	lines.splice(insertAt, 0, eol === "\r\n" ? `${text}\r` : text);
+	return lines.join("\n").replace(/\s*$/, "") + eol;
 }
 
 /**
@@ -119,11 +126,39 @@ function insertUnderHeading(existing, text, heading) {
  * @param {{ mode?: "append" | "prepend", heading?: string }} [options]
  */
 export function insertCapture(existing, text, options = {}) {
-	const base = typeof existing === "string" ? existing : "";
+	const original = typeof existing === "string" ? existing : "";
 	const line = String(text ?? "").trim();
-	if (line.length === 0) return base;
+	if (line.length === 0) return original;
+	// Work on the note without its byte-order mark and put it back afterwards, so
+	// it stays the first character and the properties stay properties.
+	const bom = original.startsWith("\uFEFF") ? "\uFEFF" : "";
+	const base = bom ? original.slice(1) : original;
+	// A note whose first line break is CRLF gets CRLF breaks, not a mixed file.
+	const firstBreak = base.indexOf("\n");
+	const eol = firstBreak > 0 && base[firstBreak - 1] === "\r" ? "\r\n" : "\n";
+	let result;
 	if (options.heading && options.heading.trim().length > 0) {
-		return insertUnderHeading(base, line, options.heading);
+		result = insertUnderHeading(base, line, options.heading, eol);
+	} else {
+		result = options.mode === "prepend" ? prependToTop(base, line, eol) : appendToEnd(base, line, eol);
 	}
-	return options.mode === "prepend" ? prependToTop(base, line) : appendToEnd(base, line);
+	return bom + result;
+}
+
+/**
+ * The vault path a capture's "Inbox note" setting resolves to: trimmed, with
+ * backslashes as slashes, no leading or trailing slash, and a `.md` extension
+ * (Obsidian hides files with other extensions, so a bare "Inbox" would write to
+ * a file nobody can see). Returns "" when nothing usable is left.
+ *
+ * @param {string} raw
+ */
+export function captureNotePath(raw) {
+	const path = String(raw ?? "")
+		.trim()
+		.replace(/\\/g, "/")
+		.replace(/^\/+|\/+$/g, "")
+		.trim();
+	if (path.length === 0) return "";
+	return /\.md$/i.test(path) ? path : `${path}.md`;
 }

@@ -1,6 +1,6 @@
 import assert from "assert";
 import { parseAdvancedQuery } from "../src/core/advancedQuery.mjs";
-import { resolveCreateTarget, normalizeFolder, hasQueryFilters } from "../src/core/createTarget.mjs";
+import { resolveCreateTarget, normalizeFolder, hasQueryFilters, matchFolderPath, localStamp } from "../src/core/createTarget.mjs";
 
 const folders = ["/", "Projects", "Client Projects", "Projects/Sub", "Archive"];
 const list = () => folders;
@@ -75,5 +75,20 @@ assert.equal(resolveFull(`in:Projects Zzqx OR Qqzx`).folder, null, "a clause wit
 
 assert.equal(normalizeFolder("/"), "");
 assert.equal(normalizeFolder(" a\\b/ "), "a/b");
+
+// Batch move: a folder typed in another case is the folder that already exists.
+assert.equal(matchFolderPath("Archive", ["archive", "Archive"]), "Archive", "an exact match wins over a case-insensitive one");
+assert.equal(matchFolderPath("archive", ["Projects", "Archive"]), "Archive", "a differently-cased path finds the existing folder");
+assert.equal(matchFolderPath("ARCHIVE/2026", ["Archive/2026"]), "Archive/2026", "nested paths too");
+assert.equal(matchFolderPath("Nope", ["Archive"]), null, "no match");
+assert.equal(matchFolderPath("Archive", []), null, "no folders");
+// A case-sensitive file system: "archive" and "Archive" are two folders.
+assert.equal(matchFolderPath("archive", ["Archive"], false), null, "no case folding when the file system is case-sensitive");
+assert.equal(matchFolderPath("Archive", ["archive", "Archive"], false), "Archive", "an exact match still matches");
+
+// Export stamps are built from local date parts (toISOString is UTC).
+assert.equal(localStamp(new Date(2026, 0, 5, 9, 7), true), "2026-01-05 09-07");
+assert.equal(localStamp(new Date(2026, 0, 5, 9, 7), false), "2026-01-05");
+assert.equal(localStamp(new Date(2026, 11, 31, 23, 59), true), "2026-12-31 23-59", "late evening stays on its own date");
 
 console.log("create-target tests passed");

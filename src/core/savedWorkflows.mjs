@@ -183,6 +183,19 @@ export function normalizeSavedWorkflows(raw) {
 		.slice(0, MAX_SAVED_WORKFLOWS);
 }
 
+/**
+ * Append the starter rows whose id the saved list does not already hold. Starter
+ * ids are compared after normalising (which can rewrite an id), the saved rows
+ * keep their order and content, and `added` counts what survived the list cap.
+ */
+export function mergeStarterWorkflows(saved, starters) {
+	const base = normalizeSavedWorkflows(saved);
+	const present = new Set(base.map((w) => w.id));
+	const extra = normalizeSavedWorkflows(starters).filter((w) => !present.has(w.id));
+	const list = [...base, ...extra].slice(0, MAX_SAVED_WORKFLOWS);
+	return { list, added: list.length - base.length };
+}
+
 /** Build one SavedWorkflow for the Mod+S save path (mirrors createWorkflowPreset). */
 export function createSavedWorkflow(name, mode, query, options = {}) {
 	return pruneUndefined({

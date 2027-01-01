@@ -88,4 +88,26 @@ assert.ok(parse("next friday"), "a spaced modifier still resolves");
 assert.ok(parse("saturday"), "a bare full weekday still resolves");
 assert.equal(parse("sat"), null, "a bare abbreviation still does not");
 
+// "next <weekday>" is that weekday in the week AFTER the current one.
+{
+	const at = (y, m, d, opts = {}) => (s) => parseNaturalDate(s, { now: new Date(y, m, d, 12).getTime(), ...opts });
+	const ymd = (r) => {
+		const d = new Date(r.date);
+		return [d.getFullYear(), d.getMonth(), d.getDate()];
+	};
+	assert.deepEqual(ymd(at(2026, 6, 7)("next monday")), [2026, 6, 13], "Tue 7 Jul: next monday is 13 Jul");
+	assert.deepEqual(ymd(at(2026, 6, 11)("next friday")), [2026, 6, 17], "Sat 11 Jul: next friday is 17 Jul");
+	assert.deepEqual(ymd(at(2026, 6, 3)("next monday")), [2026, 6, 6], "Fri 3 Jul: next monday is 6 Jul");
+	assert.deepEqual(ymd(at(2026, 6, 3)("next friday")), [2026, 6, 10], "Fri 3 Jul: next friday is 10 Jul");
+	assert.deepEqual(ymd(at(2026, 6, 5, { weekStartsOn: 1 })("next monday")), [2026, 6, 6], "Sun 5 Jul, Monday-first week: next monday is 6 Jul");
+	assert.deepEqual(ymd(at(2026, 6, 5)("next monday")), [2026, 6, 13], "Sun 5 Jul, Sunday-first week: next monday is 13 Jul");
+}
+
+// The Nd / Nw shorthand needs a sign or "@": a bare "3d" is a search term.
+assert.equal(parse("3d"), null, "bare 3d is not a date");
+assert.equal(parse("2w"), null, "bare 2w is not a date");
+assert.equal(parse("+3d").date, TODAY + 3 * DAY, "+3d still resolves");
+assert.equal(parse("-2w").date, TODAY - 14 * DAY, "-2w still resolves");
+assert.equal(parse("@3d").date, TODAY + 3 * DAY, "@3d still resolves");
+
 console.log("natural-dates tests passed");

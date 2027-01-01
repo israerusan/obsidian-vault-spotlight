@@ -1,4 +1,5 @@
 import { App, Modal, Setting } from "obsidian";
+import { isImeEvent } from "./keymap";
 
 interface PromptOptions {
 	title: string;
@@ -44,7 +45,8 @@ export class PromptModal extends Modal {
 		this.inputEl.focus();
 		this.inputEl.select();
 		this.inputEl.addEventListener("keydown", (evt) => {
-			if (evt.key === "Enter") {
+			// The Enter that confirms an IME candidate belongs to the composition.
+			if (evt.key === "Enter" && !isImeEvent(evt)) {
 				evt.preventDefault();
 				this.submit();
 			}

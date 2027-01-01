@@ -39,8 +39,46 @@ export function removeTagFromTags(value, rawTag) {
 	return list.length > 0 ? list : null;
 }
 
-// (A file may start with a byte-order mark before its frontmatter.)
-const FRONTMATTER = /^\uFEFF?---\r?\n[\s\S]*?\r?\n---[ \t]*(?:\r?\n|$)/;
+/**
+ * Whether the tags value holds `rawTag` (case-insensitive), compared exactly as
+ * removeTagFromTags does, so "would removing it change anything" and "does it
+ * remove anything" always agree.
+ */
+export function hasTag(value, rawTag) {
+	const tag = normalizeTag(rawTag).toLowerCase();
+	return tagsValueToList(value).some((entry) => entry.toLowerCase() === tag);
+}
+
+/**
+ * The frontmatter key Obsidian reads tags from: the first own key matching
+ * /^tags$/i ("Tags", "TAGS"), else "tags".
+ */
+export function tagsKey(fm) {
+	return Object.keys(fm ?? {}).find((key) => /^tags$/i.test(key)) ?? "tags";
+}
+
+/**
+ * The value a "key=value" property prompt stores: true/false become booleans
+ * and plain decimal numbers become numbers (so checkbox and number properties
+ * aren't flagged and compare correctly). A number must round-trip exactly, so
+ * "007", "1.0" and "1e5" stay text. A value wrapped in one matching pair of
+ * quotes is stored as its inner text, which is how to keep "true" or "3" as text.
+ */
+export function coercePropertyValue(raw) {
+	const text = String(raw ?? "");
+	if (text === "true") return true;
+	if (text === "false") return false;
+	if (/^-?(?:0|[1-9]\d*)(?:\.\d+)?$/.test(text) && String(Number(text)) === text) return Number(text);
+	if (text.length >= 2 && (text[0] === '"' || text[0] === "'") && text[text.length - 1] === text[0]) {
+		return text.slice(1, -1);
+	}
+	return text;
+}
+
+// (A file may start with a byte-order mark before its frontmatter, and the
+// block may be empty: "---\n---\n". The lazy optional group lets the closer be
+// the very next line, as Obsidian reads it.)
+const FRONTMATTER = /^\uFEFF?---\r?\n(?:[\s\S]*?\r?\n)??---[ \t]*(?:\r?\n|$)/;
 
 // Where Obsidian ends a tag: whitespace, ASCII punctuation other than _ / -,
 // or general/supplemental punctuation. Anything else (an emoji, an accent mark,

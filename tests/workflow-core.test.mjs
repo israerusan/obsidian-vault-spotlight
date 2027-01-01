@@ -1,6 +1,6 @@
 import assert from "assert";
 import { parseAdvancedQuery } from "../src/core/advancedQuery.mjs";
-import { addTagToTags, removeInlineTag, removeTagAtOffsets, removeTagFromTags, tagsValueToList } from "../src/core/frontmatterTags.mjs";
+import { addTagToTags, coercePropertyValue, hasTag, removeInlineTag, removeTagAtOffsets, removeTagFromTags, tagsKey, tagsValueToList } from "../src/core/frontmatterTags.mjs";
 import { buildMocMarkdown } from "../src/core/resultMarkdown.mjs";
 
 const parsed = parseAdvancedQuery('"launch plan" -archive in:Projects name:roadmap tag:client prop:status=active modified:7d created:30d is:starred ext:md');
@@ -212,7 +212,7 @@ assert.deepEqual(addTagToTags(["work"], "client"), ["work", "client"], "should a
 		assert.equal(none.kept, undefined, "a plain removal keeps nothing");
 	}
 	assert.ok(removeInlineTag("> $$\n```\n$$\n#t\n```", "t").includes("#t"), "a $$ block in a quote ends with the quote");
-	assert.equal(removeInlineTag("﻿---\ntitle: \"hello #t world\"\n---\nbody #t", "t"), "﻿---\ntitle: \"hello #t world\"\n---\nbody", "BOM frontmatter is frontmatter");
+	assert.equal(removeInlineTag("\uFEFF---\ntitle: \"hello #t world\"\n---\nbody #t", "t"), "\uFEFF---\ntitle: \"hello #t world\"\n---\nbody", "BOM frontmatter is frontmatter");
 	// Obsidian reads tags in %% comments (verified live), so the cache path removes them there.
 	assert.equal(removeTagAtOffsets("%%\n#t x\n%%", "t", [3], 10), "%%\nx\n%%", "a %% comment tag Obsidian reported");
 	assert.equal(removeTagAtOffsets("$$\n#t x\n$$", "t", [3], 10), null, "a $$ offset is refused (Obsidian never reports one)");
@@ -289,6 +289,66 @@ assert.deepEqual(addTagToTags(["work"], "client"), ["work", "client"], "should a
 	assert.equal(removeInlineTag("<pre>x</pre>\n\nafter #t", "t"), "<pre>x</pre>\n\nafter", "a one-line <pre> ends on its line");
 	assert.equal(removeInlineTag("- ```\n  #t\n  ```\nout #t", "t"), "- ```\n  #t\n  ```\nout", "a list fence closes at its own indent");
 	assert.equal(removeTagAtOffsets("a ` b\n- `x` #a y", "a", [12]), "a ` b\n- `x` y", "after an unmatched backtick the text can't tell: Obsidian decides");
+}
+
+// Batch add/remove tag must use the key Obsidian reads ("Tags", "TAGS"), not just "tags".
+assert.equal(tagsKey({ Title: 1, Tags: [] }), "Tags", "a differently-cased tags key is the tags key");
+assert.equal(tagsKey({}), "tags", "no tags key: the lowercase default");
+assert.equal(tagsKey({ TAGS: 1, tags: 2 }), "TAGS", "the first matching key wins");
+assert.equal(tagsKey(undefined), "tags", "no frontmatter object: the default");
+
+// hasTag compares exactly as removeTagFromTags does, so the properties step can skip notes it would not change.
+assert.ok(hasTag(["a", "b"], "a"), "array membership");
+assert.ok(hasTag("a, b", "b"), "comma string membership");
+assert.ok(hasTag(["#Work"], "work"), "case and # are normalised like removeTagFromTags");
+assert.ok(hasTag(["a"], "#A"), "the wanted tag is normalised too");
+assert.ok(!hasTag(["ab"], "a"), "a longer tag is not the tag");
+assert.ok(!hasTag(["a/b"], "a"), "a nested tag is not the tag");
+assert.ok(!hasTag(undefined, "a"), "no tags value");
+for (const [value, tag] of [[["a", "b"], "a"], ["x, Y", "y"], [["z"], "a"], [undefined, "a"], [["ab"], "a"]]) {
+	// "Removal would change the list" is exactly "the list shrinks".
+	const after = removeTagFromTags(value, tag);
+	assert.equal(hasTag(value, tag), (after === null ? 0 : after.length) !== tagsValueToList(value).length, "hasTag agrees with whether removal changes anything");
+}
+
+// Typed property values keep their type unless quoted.
+assert.strictEqual(coercePropertyValue("true"), true);
+assert.strictEqual(coercePropertyValue("false"), false);
+assert.strictEqual(coercePropertyValue("3"), 3);
+assert.strictEqual(coercePropertyValue("-2.5"), -2.5);
+assert.strictEqual(coercePropertyValue("007"), "007", "leading zeros stay text");
+assert.strictEqual(coercePropertyValue("1.0"), "1.0", "a number that doesn't round-trip stays text");
+assert.strictEqual(coercePropertyValue("1e5"), "1e5", "exponents stay text");
+assert.strictEqual(coercePropertyValue("True"), "True", "only lowercase true/false");
+assert.strictEqual(coercePropertyValue('"true"'), "true", "quotes keep a boolean as text");
+assert.strictEqual(coercePropertyValue("'3'"), "3", "single quotes keep a number as text");
+assert.strictEqual(coercePropertyValue('"'), '"', "a lone quote is text");
+assert.strictEqual(coercePropertyValue("active"), "active");
+assert.strictEqual(coercePropertyValue(""), "");
+
+// Frontmatter detection follows Obsidian: an empty block counts, so a later "---" rule is body text.
+{
+	const empty = "---\n---\nbody #a\n\n---\n\nmore #a";
+	assert.equal(removeInlineTag(empty, "a"), "---\n---\nbody\n\n---\n\nmore", "empty block: text after it is body, not properties");
+	// Through removeTagAtOffsets with a hand-built offset (the cache-driven path).
+	const at = empty.indexOf("#a");
+	assert.equal(removeTagAtOffsets(empty, "a", [at]), "---\n---\nbody\n\n---\n\nmore #a", "empty block: the body offset is editable");
+	assert.equal(
+		removeInlineTag("\uFEFF---\n---\nbody #a\n---\nmore #a", "a"),
+		"\uFEFF---\n---\nbody\n---\nmore",
+		"BOM + empty block"
+	);
+	assert.equal(
+		removeInlineTag("\uFEFF---\ntags: [a]\n---\nbody #a", "a"),
+		"\uFEFF---\ntags: [a]\n---\nbody",
+		"BOM + frontmatter: properties untouched, body edited"
+	);
+	assert.equal(
+		removeInlineTag("---\r\ntags: [a]\r\n---\r\nbody #a\r\n", "a"),
+		"---\r\ntags: [a]\r\n---\r\nbody\r\n",
+		"CRLF block"
+	);
+	assert.equal(removeInlineTag("---\r\n---\r\nbody #a\r\n", "a"), "---\r\n---\r\nbody\r\n", "CRLF empty block");
 }
 
 console.log("workflow core tests passed");

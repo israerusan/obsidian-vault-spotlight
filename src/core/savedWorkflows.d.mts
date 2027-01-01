@@ -32,6 +32,8 @@ export function migratedActiveWorkflowId(legacy: { activeProfileId?: string }): 
 
 export function normalizeSavedWorkflows(raw: unknown): SavedWorkflow[];
 
+export function mergeStarterWorkflows(saved: unknown, starters: unknown): { list: SavedWorkflow[]; added: number };
+
 export function createSavedWorkflow(
 	name: string,
 	mode: string,

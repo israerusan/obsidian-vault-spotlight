@@ -46,7 +46,16 @@ export function buildSpotlightLayout(
 	// the Mod+/ key — the fix for discoverability collapsing after the first opens.
 	const helpBtn = titleAside.createEl("button", {
 		cls: "vault-spotlight-help-btn",
-		attr: { type: "button", "aria-label": "Keyboard shortcuts", "aria-haspopup": "dialog", "aria-expanded": "false" },
+		// tabindex -1: Obsidian focuses the first focusable control after onOpen, and
+		// this button would win over the search input. It stays clickable and Mod+/
+		// still opens the sheet.
+		attr: {
+			type: "button",
+			tabindex: "-1",
+			"aria-label": "Keyboard shortcuts",
+			"aria-haspopup": "dialog",
+			"aria-expanded": "false",
+		},
 	});
 	setIcon(helpBtn, "keyboard");
 	// Polite live region so cycling modes (Tab) is announced to screen readers
@@ -182,13 +191,19 @@ export function renderHelpOverlay(
  * immediately and re-tried on the next animation frame + two short timeouts so a
  * just-mounted (or popout-window) input reliably ends up focused. Timers/rAF are
  * scheduled on the input's OWN window (popout-safe) and tracked so a torn-down
- * modal can cancel them. Owns the one-shot "select the seeded query" flag.
+ * modal can cancel them. Owns the "select the seeded query" flag.
  */
 export class InputFocuser {
 	private timers: number[] = [];
 	private raf: number | null = null;
 	private win: Window = window;
-	// Select the seeded query on first focus so the first keystroke replaces it.
+	// The seeded query's text while the select-all window is open, so a retry can
+	// tell "still the untouched seed" from "the user has typed since".
+	private seed: string | null = null;
+	// Select the seeded query on focus so the first keystroke replaces it. Obsidian
+	// focuses its own first control (the help button) AFTER onOpen returns and our
+	// retries then move focus back, so the flag must outlive the first focus: it
+	// stays set for a short window (see focus()) and until the user edits.
 	pendingSelectAll = false;
 
 	constructor(private getInput: () => HTMLInputElement | undefined) {}
@@ -202,23 +217,42 @@ export class InputFocuser {
 		}
 	}
 
+	/** End the select-the-seed window (the user started editing the query). */
+	cancelSelectAll(): void {
+		this.pendingSelectAll = false;
+		this.seed = null;
+	}
+
+	/** True while the select-the-seed window is open and `input` still holds the untouched seed. */
+	selectsSeed(input: HTMLInputElement): boolean {
+		return this.pendingSelectAll && this.seed !== null && input.value === this.seed;
+	}
+
 	focus(): void {
 		// Drop any focus retries still queued from a previous call so rapid focus()
 		// invocations don't stack up and steal focus from a just-opened child modal.
 		this.clear();
 		const input = this.getInput();
 		this.win = input?.ownerDocument.defaultView ?? window;
+		if (this.pendingSelectAll && this.seed === null) this.seed = input?.value ?? "";
 
 		const applyFocus = () => {
 			const el = this.getInput();
 			if (!el?.isConnected) return;
+			const selectSeed = this.pendingSelectAll;
 			// ownerDocument, not the global document — popout-window safe.
-			if (el.ownerDocument.activeElement === el) return;
+			if (el.ownerDocument.activeElement === el) {
+				// Focus came back by another route with the caret collapsed at the end of
+				// the untouched seed: repair the selection. Never touch a selection the
+				// user made or an edited value.
+				const end = el.value.length;
+				if (selectSeed && el.value === this.seed && el.selectionStart === end && el.selectionEnd === end) el.select();
+				return;
+			}
 			el.focus({ preventScroll: true });
-			if (this.pendingSelectAll) {
+			if (selectSeed) {
 				// Seeded query: select it so the first keystroke replaces the seed
-				// (Left/Right still edit in place; Home/End move the result list). Only once, on first focus.
-				this.pendingSelectAll = false;
+				// (Left/Right still edit in place; Home/End move the result list).
 				el.select();
 			} else {
 				const end = el.value.length;
@@ -230,6 +264,8 @@ export class InputFocuser {
 		this.raf = this.win.requestAnimationFrame(applyFocus);
 		this.timers.push(this.win.setTimeout(applyFocus, 0));
 		this.timers.push(this.win.setTimeout(applyFocus, 50));
+		// Close the select-the-seed window once every retry has had its chance.
+		if (this.pendingSelectAll) this.timers.push(this.win.setTimeout(() => this.cancelSelectAll(), 300));
 	}
 }
 
@@ -271,14 +307,14 @@ export function attachSpotlightListeners(
 	resultsEl: HTMLDivElement,
 	host: SpotlightListenerHost
 ): void {
-	// A real pointer move re-enables hover selection; keyboard navigation and the
-	// programmatic scroll it triggers do not fire mousemove, so the cursor resting
-	// over the list can't hijack the keyboard selection.
-	resultsEl.addEventListener("mousemove", () => host.allowHover());
-	resultsEl.addEventListener("mouseover", (evt) => {
-		// Ignore hover selection triggered by rows sliding under a stationary cursor
-		// during keyboard navigation; only honour a real pointer move.
-		if (host.isHoverSuppressed()) return;
+	// Selection follows a REAL pointer move only. Chromium fires `mouseover` (not
+	// `mousemove`) on whatever appears under a pointer that is resting, so a
+	// re-render beneath a stationary cursor would otherwise steal the selection
+	// and Enter would open the wrong row. Keyboard navigation and the programmatic
+	// scroll it triggers fire no mousemove either, so the cursor resting over the
+	// list can't hijack the keyboard selection.
+	resultsEl.addEventListener("mousemove", (evt) => {
+		host.allowHover();
 		const index = host.rowIndexFromEvent(evt);
 		if (index === null || index === host.selectedIndex()) return;
 		host.select(index);

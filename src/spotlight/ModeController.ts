@@ -41,6 +41,8 @@ export interface ModeHost {
 	runSearch(): void;
 	recordSearch(): void;
 	close(): void;
+	/** Close without giving focus back to whatever had it before the launcher opened. */
+	closeKeepingFocus(): void;
 	searchItems(): ResultItem[];
 	selectedItem(): ResultItem | null;
 	checkedPaths(): Set<string>;
@@ -173,6 +175,10 @@ export class ModeController {
 		}
 		const { mode, body } = this.resolveQuery(this.host.inputValue());
 		if (!body) return;
+		// Only a files or content query can name a note. In every other mode the text
+		// filters that mode's rows (commands, folders, tabs, outline, links, headings,
+		// snippets) or is the text to capture; it is never a note name.
+		if (mode !== "files" && mode !== "content") return;
 		// After browsing into a folder (query `in:"<folder>" …`), create the note IN
 		// that folder, named from the plain words only — previously the filter text
 		// leaked into the filename (`in"Projects" Kickoff.md`) at the default location.
@@ -262,6 +268,9 @@ export class ModeController {
 		// While the action palette is open, mode has no effect (results are actions),
 		// so Tab must not silently mutate the underlying mode behind the palette.
 		if (this._actionContext) return;
+		// Tabbing out of a drill-in leaves it: Escape must not later restore the old
+		// outer query as if the drill were still open.
+		this._drillFile = null;
 		this._mode = cycleModeHelper(this._mode, {
 			isPro: this.plugin.settings.isPro,
 			direction,
@@ -329,8 +338,17 @@ export class ModeController {
 		}
 
 		if (selected.kind === "history") {
-			// Re-run a past search without leaving the modal.
-			this.host.setQuery(selected.query);
+			// Re-run a past search without leaving the modal. The stored query has no
+			// mode prefix, so carry the field's own prefix (a `>` meant content mode)
+			// onto it: the mode keeps coming from the visible text, and the Tab-toggled
+			// base mode is never written, so a plain query afterwards is unaffected.
+			const detected = detectModeFromPrefix(
+				this.host.inputValue(),
+				this.plugin.settings.modePrefixes,
+				this.plugin.settings.escapeChar
+			);
+			const prefix = detected.mode && !detected.escaped ? this.plugin.settings.modePrefixes[detected.mode] : "";
+			this.host.setQuery(prefix + selected.query);
 			this.host.focusInput();
 			this.host.runSearch();
 			return;
@@ -535,11 +553,16 @@ export class ModeController {
 
 	private runIntegrationCommand(name: string): void {
 		const command = this.host.commandSearcher.search(name, 20).find((cmd) => cmd.id.toLowerCase().includes(name.replace(" ", "-")) || cmd.name.toLowerCase().includes(name));
-		if (!command || !this.host.commandSearcher.execute(command.id)) {
+		if (!command) {
 			new Notice(`Vault Spotlight: ${name} command not found.`);
 			return;
 		}
+		// Close first: closing hands focus back to whatever had it before the launcher
+		// opened, which would take it from the UI the command opens.
 		this.host.close();
+		if (!this.host.commandSearcher.execute(command.id)) {
+			new Notice(`Vault Spotlight: ${name} command not found.`);
+		}
 	}
 
 	private basesPowerPackApi(): {
@@ -569,8 +592,10 @@ export class ModeController {
 		}
 		try {
 			// Power Pack does its own premium gating and shows its own notices;
-			// only close Spotlight when the view actually opened.
-			if (await api.openView(view, basePath)) this.host.close();
+			// only close Spotlight when the view actually opened. The view is already
+			// open and focused by then, so the close must not hand focus back to
+			// whatever had it before the launcher (it would take it from the view).
+			if (await api.openView(view, basePath)) this.host.closeKeepingFocus();
 		} catch (err) {
 			console.error("[VaultSpotlight] Bases Power Pack handoff failed", err);
 			new Notice("Vault Spotlight: could not open the base in Bases Power Pack.");
@@ -590,6 +615,10 @@ export class ModeController {
 			capture: this.host.capture,
 			integrations: () => this.installedSearchIntegrations(),
 			basesPowerPackViews: (file) => this.basesPowerPackViews(file),
+			openDatedNote: async (ms) => {
+				this.host.close();
+				await this.host.capture.openOrCreateDatedNote(ms);
+			},
 			handoffBaseToPowerPack: (view, path) => void this.handoffBaseToPowerPack(view, path),
 			batchContext: () => this.batchContext(),
 			resultItemsForBatch: () => this.resultItemsForBatch(),

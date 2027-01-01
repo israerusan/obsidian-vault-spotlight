@@ -26,7 +26,37 @@ export const REVOKED_LICENSE_KEYS = new Set([
 	"eyJwcm9kdWN0IjoidmF1bHQtc3BvdGxpZ2h0IiwiZW1haWwiOiJ0ZXN0QGV4YW1wbGUuY29tIiwiaXNzdWVkIjoiMjAyNi0wNi0yOVQxMzo1MjowOS45MDVaIn0.yQEF2JRlX2213N0OejZQ1zgx2vgayHDQDUpWnUzfWZU1MANRJp_bMIa1g63AB15-FR98YpG80M0Ne4uzhwwQAQ",
 ]);
 
-/** True when a key has been revoked. Whitespace-tolerant, because users paste. */
+/**
+ * The verifier accepts any base64 spelling of the same bytes (`+` `/` for `-` `_`,
+ * `=` padding, even a different signature encoding), so a whole-string comparison
+ * is defeated by re-encoding the leaked key. The PAYLOAD cannot be changed without
+ * breaking the signature, so revocation is by payload, in one canonical spelling:
+ * unpadded base64url of the decoded bytes. Returns null when it does not decode.
+ * Mirrors the decoding in src/shared/verifyLicense.mjs.
+ */
+function canonicalPayload(segment) {
+	try {
+		const normalized = segment.replace(/-/g, "+").replace(/_/g, "/").replace(/=+$/, "");
+		const padded = normalized + "=".repeat((4 - (normalized.length % 4)) % 4);
+		return btoa(atob(padded)).replace(/\+/g, "-").replace(/\//g, "_").replace(/=+$/, "");
+	} catch {
+		return null;
+	}
+}
+
+/** Canonical payloads of REVOKED_LICENSE_KEYS. */
+const REVOKED_PAYLOADS = new Set(
+	[...REVOKED_LICENSE_KEYS].map((key) => canonicalPayload(key.split(".")[0])).filter((p) => p !== null),
+);
+
+/**
+ * True when a key has been revoked. Whitespace-tolerant, because users paste, and
+ * encoding-tolerant (see canonicalPayload): it matches on the payload alone.
+ */
 export function isRevoked(licenseKey) {
-	return REVOKED_LICENSE_KEYS.has(String(licenseKey ?? "").trim());
+	if (typeof licenseKey !== "string") return false;
+	const payload = licenseKey.replace(/\s+/g, "").split(".")[0];
+	if (!payload) return false;
+	const canonical = canonicalPayload(payload);
+	return canonical !== null && REVOKED_PAYLOADS.has(canonical);
 }

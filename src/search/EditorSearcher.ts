@@ -38,6 +38,9 @@ export class EditorSearcher {
 	openFilePaths(): Set<string> {
 		const paths = new Set<string>();
 		this.app.workspace.iterateAllLeaves((leaf) => {
+			// Sidebar panes that were not loaded this session still name the note they
+			// showed last time; that note is not open.
+			if (IGNORED_VIEW_TYPES.has(leaf.view?.getViewType?.() ?? "")) return;
 			const file = this.leafFile(leaf);
 			if (file) paths.add(file.path);
 		});
@@ -109,6 +112,12 @@ export class EditorSearcher {
 
 	private leafFile(leaf: WorkspaceLeaf): TFile | null {
 		const file = (leaf.view as unknown as { file?: unknown })?.file;
-		return file instanceof TFile ? file : null;
+		if (file instanceof TFile) return file;
+		// A background tab is a deferred view until visited: it has no `.file`, but
+		// its saved state names the path. Read that without loading the view.
+		const state = (leaf.getViewState?.() as { state?: { file?: unknown } } | undefined)?.state;
+		const path = typeof state?.file === "string" ? state.file : null;
+		const saved = path ? this.app.vault.getAbstractFileByPath(path) : null;
+		return saved instanceof TFile ? saved : null;
 	}
 }

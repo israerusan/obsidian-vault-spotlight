@@ -23,4 +23,13 @@ export function resolveCreateTarget(
 
 export function hasQueryFilters(parsed: AdvancedQueryLike): boolean;
 
+/**
+ * The entry of `paths` equal to `wanted`, else (unless `caseInsensitive` is false)
+ * the first equal ignoring case, else null.
+ */
+export function matchFolderPath(wanted: string, paths: Iterable<string>, caseInsensitive?: boolean): string | null;
+
+/** Local-time "YYYY-MM-DD HH-mm" (withTime) or "YYYY-MM-DD", for export file names. */
+export function localStamp(date: Date, withTime: boolean): string;
+
 export function normalizeFolder(path: string | null | undefined): string;

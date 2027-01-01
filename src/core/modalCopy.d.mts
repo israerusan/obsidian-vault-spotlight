@@ -50,8 +50,9 @@ export function getShortcutHints(args: {
 		| "quickaction"
 		| null;
 	defaultNewTab?: boolean;
-	isPro?: boolean;
 	modifierLabel?: string;
+	/** A non-empty query exists, so "save search" (Mod+S) is offered. Default false. */
+	hasQuery?: boolean;
 }): Array<{ keys: string[]; label: string }>;
 
 export function getPreviewFocusText(item: {

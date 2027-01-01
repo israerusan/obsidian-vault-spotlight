@@ -1,9 +1,19 @@
-import { App, type CachedMetadata, Notice, TFile, normalizePath, parseYaml } from "obsidian";
+import { App, type CachedMetadata, Notice, TFile, TFolder, normalizePath, parseYaml } from "obsidian";
 import type VaultSpotlightPlugin from "../main";
 import { PromptModal } from "./PromptModal";
 import { itemFile, type ResultItem } from "./resultTypes";
 import { batchReason } from "../core/batchReason.mjs";
-import { addTagToTags, normalizeTag, removeInlineTag, removeTagAtOffsets, removeTagFromTags } from "../core/frontmatterTags.mjs";
+import {
+	addTagToTags,
+	coercePropertyValue,
+	hasTag,
+	normalizeTag,
+	removeInlineTag,
+	removeTagAtOffsets,
+	removeTagFromTags,
+	tagsKey,
+} from "../core/frontmatterTags.mjs";
+import { localStamp, matchFolderPath } from "../core/createTarget.mjs";
 import { collectFileTags } from "../search/metadata";
 import { buildMocMarkdown, buildResultMarkdown } from "../core/resultMarkdown.mjs";
 
@@ -25,6 +35,24 @@ export interface BatchOpsContext {
 	closeActionPalette(): void;
 }
 
+/**
+ * Thrown inside a processFrontMatter callback to cancel its write when the
+ * properties hold nothing to change (processFrontMatter re-serialises the whole
+ * block otherwise, dropping comments and reshaping lists). Not a failure.
+ */
+class NothingToRemove extends Error {}
+
+/**
+ * Drop a leading byte-order mark from the note. processFrontMatter does not see
+ * the properties of a note that starts with one: it hands its callback an empty
+ * object and writes a second properties block above the real one. Obsidian
+ * drops the mark itself the next time it saves the note; a note without one is
+ * returned unchanged, which writes nothing.
+ */
+async function dropLeadingBom(ctx: BatchOpsContext, file: TFile): Promise<void> {
+	await ctx.app.vault.process(file, (content) => (content.charCodeAt(0) === 0xfeff ? content.slice(1) : content));
+}
+
 function filesForBatch(ctx: BatchOpsContext): TFile[] {
 	// Dedupe by path: content mode yields one row per matching line, so without
 	// this a note with 15 hits got 15 parallel frontmatter writes and the notice
@@ -43,21 +71,24 @@ function filesForBatch(ctx: BatchOpsContext): TFile[] {
 /**
  * Apply `op` to every file, isolating failures: one unwritable/locked note
  * can't abort the rest or surface as an unhandled promise rejection, and the
- * user always gets a summary (including how many failed).
+ * user always gets a summary (including how many failed). An `op` that
+ * resolves `false` found nothing to do for its note: it is in neither count.
  */
 async function runBatch(
 	files: TFile[],
-	op: (file: TFile) => Promise<void>,
+	op: (file: TFile) => Promise<void | false>,
 	verb: string,
 	noun = "note"
 ): Promise<void> {
 	const outcomes = await Promise.allSettled(files.map((file) => op(file)));
 	const reasons: string[] = [];
+	let untouched = 0;
 	outcomes.forEach((o, i) => {
 		if (o.status === "rejected") reasons.push(batchReason(files[i].path, o.reason));
+		else if (o.value === false) untouched++;
 	});
 	const failed = reasons.length;
-	const ok = outcomes.length - failed;
+	const ok = outcomes.length - failed - untouched;
 	// The first reason is shown (one line, with the note's path); all are logged.
 	notifyBatchSummary(verb, ok, failed, noun, reasons[0]);
 	if (failed > 0) {
@@ -123,9 +154,24 @@ export async function exportResultsToNote(ctx: BatchOpsContext): Promise<void> {
 		new Notice("Vault Spotlight: no results to export.");
 		return;
 	}
-	const stamp = new Date().toISOString().slice(0, 16).replace("T", " ").replace(":", "-");
-	const note = `# Vault Spotlight search results\n\nQuery: ${ctx.exportQuery() || "Browse"}\n\n${markdown}\n`;
+	const stamp = localStamp(new Date(), true);
+	// The query goes in as inline code: written raw, "#work" would tag the
+	// export note itself and pull it into the very search it records.
+	const query = ctx.exportQuery();
+	const note = `# Vault Spotlight search results\n\nQuery: ${query ? asInlineCode(query) : "Browse"}\n\n${markdown}\n`;
 	await createExportNote(ctx, `Search results ${stamp}.md`, note, "results exported");
+}
+
+/**
+ * `text` as a Markdown code span: the fence is one backtick longer than the
+ * longest run inside, and a space pads the text when it starts or ends with a
+ * backtick (which would otherwise merge into the fence).
+ */
+function asInlineCode(text: string): string {
+	const longest = Math.max(0, ...(text.match(/`+/g) ?? []).map((run) => run.length));
+	const fence = "`".repeat(longest + 1);
+	const pad = text.startsWith("`") || text.endsWith("`") ? " " : "";
+	return `${fence}${pad}${text}${pad}${fence}`;
 }
 
 export function batchAddTag(ctx: BatchOpsContext): void {
@@ -151,8 +197,11 @@ export function batchAddTag(ctx: BatchOpsContext): void {
 					const existing = cache ? collectFileTags(cache) : new Set<string>();
 					// Already tagged (frontmatter or inline) — leave the note untouched.
 					if (existing.has(cleaned.toLowerCase())) return;
+					await dropLeadingBom(ctx, file);
 					await ctx.app.fileManager.processFrontMatter(file, (fm: Record<string, unknown>) => {
-						fm.tags = addTagToTags(fm.tags, cleaned);
+						// Obsidian reads the first key matching /^tags$/i ("Tags" too).
+						const key = tagsKey(fm);
+						fm[key] = addTagToTags(fm[key], cleaned);
 					});
 				},
 				"tag added to"
@@ -239,6 +288,7 @@ export function batchRemoveTag(ctx: BatchOpsContext): void {
 					let keptHere = 0;
 					let bodyBefore: string | null = null;
 					let bodyAfter: string | null = null;
+					let bodyTagRemoved = false;
 					for (let attempt = 0; ; attempt++) {
 						// A retry waits for Obsidian to re-read the note (it just changed).
 						const cache = await freshFileCache(ctx.app, file, attempt > 0);
@@ -259,10 +309,10 @@ export function batchRemoveTag(ctx: BatchOpsContext): void {
 							// processFrontMatter below throws on YAML it can't parse; find
 							// that out now, before the body is written, so a note is never
 							// left half-edited (throwing here cancels this write too).
-							const fm = /^\uFEFF?---\r?\n([\s\S]*?)\r?\n---[ \t]*(?:\r?\n|$)/.exec(content);
+							const fm = /^\uFEFF?---\r?\n(?:([\s\S]*?)\r?\n)??---[ \t]*(?:\r?\n|$)/.exec(content);
 							if (fm) {
 								try {
-									parseYaml(fm[1]);
+									parseYaml(fm[1] ?? "");
 								} catch {
 									throw new Error(`${file.path}: its properties (YAML) can't be read; the note was left alone.`);
 								}
@@ -278,8 +328,12 @@ export function batchRemoveTag(ctx: BatchOpsContext): void {
 							}
 							// Proven fresh: Obsidian's reading decides (the text-side code
 							// checks only exist to catch a stale cache).
+							// vault.process hands over the raw text, a leading BOM included;
+							// the cache's offsets count from after it.
+							const bom = content.startsWith("\uFEFF") ? "\uFEFF" : "";
+							const text = content.slice(bom.length);
 							const stats: { kept?: number } = {};
-							const out = removeTagAtOffsets(content, cleaned, offsets, cacheEnd, listRanges, stampMatches, stats);
+							const out = removeTagAtOffsets(text, cleaned, offsets, cacheEnd, listRanges, stampMatches, stats);
 							if (out === null) {
 								if (stampMatches) mismatch = true;
 								else stale = true;
@@ -292,8 +346,13 @@ export function batchRemoveTag(ctx: BatchOpsContext): void {
 								mismatch = true;
 								return content;
 							}
+							// The note is written WITHOUT its byte-order mark, because
+							// processFrontMatter below does not see the properties of a note
+							// that starts with one. The rollback restores `content`, mark
+							// included.
 							bodyBefore = content;
 							bodyAfter = out;
+							bodyTagRemoved = out !== text;
 							keptHere = stats.kept ?? 0;
 							return out;
 						});
@@ -304,12 +363,29 @@ export function batchRemoveTag(ctx: BatchOpsContext): void {
 						// The note changed under us: once more with the re-read cache.
 						if (attempt >= 1) throw new Error(`${file.path} kept changing; its body tags were left alone.`);
 					}
+					let propsChanged = true;
 					try {
-						await ctx.app.fileManager.processFrontMatter(file, (fm: Record<string, unknown>) => {
-							const next = removeTagFromTags(fm.tags, cleaned);
-							if (next === null) delete fm.tags;
-							else fm.tags = next;
-						});
+						let nothingInProps = false;
+						await ctx.app.fileManager
+							.processFrontMatter(file, (fm: Record<string, unknown>) => {
+								const key = tagsKey(fm);
+								// Not in the properties: cancel the write rather than have
+								// Obsidian re-serialise them for nothing.
+								if (!hasTag(fm[key], cleaned)) {
+									nothingInProps = true;
+									throw new NothingToRemove();
+								}
+								const next = removeTagFromTags(fm[key], cleaned);
+								if (next === null) delete fm[key];
+								else fm[key] = next;
+							})
+							.catch((err: unknown) => {
+								// Nothing was written, so there is nothing to roll back: the
+								// body edit (if any) was right and stays. Any other error
+								// takes the rollback path below.
+								if (err instanceof NothingToRemove || nothingInProps) propsChanged = false;
+								else throw err;
+							});
 					} catch (err) {
 						// Don't leave the note half-edited: put the body back, unless it
 						// has been changed again since.
@@ -336,6 +412,8 @@ export function batchRemoveTag(ctx: BatchOpsContext): void {
 						throw err;
 					}
 					if (keptHere > 0) keptNotes++;
+					// Neither the body nor the properties held the tag: not a change.
+					return !propsChanged && !bodyTagRemoved ? false : undefined;
 				},
 				"tag removed from"
 			).then(() => {
@@ -358,7 +436,7 @@ export function batchSetProperty(ctx: BatchOpsContext): void {
 	}
 	new PromptModal(ctx.app, {
 		title: `Set property on ${countLabel(files.length)}`,
-		desc: scopeDesc(ctx, files.length),
+		desc: `${scopeDesc(ctx, files.length)} Numbers and true/false are stored as such; quote a value to keep it as text.`,
 		placeholder: "key=value, e.g. status=active",
 		cta: "Set property",
 		onSubmit: (raw) => {
@@ -368,18 +446,20 @@ export function batchSetProperty(ctx: BatchOpsContext): void {
 				return;
 			}
 			const key = raw.slice(0, sep).trim();
-			const value = raw.slice(sep + 1).trim();
+			const value = coercePropertyValue(raw.slice(sep + 1).trim());
 			if (!key) return;
 			void runBatch(
 				files,
-				(file) =>
-					ctx.app.fileManager.processFrontMatter(file, (fm: Record<string, unknown>) => {
+				async (file) => {
+					await dropLeadingBom(ctx, file);
+					await ctx.app.fileManager.processFrontMatter(file, (fm: Record<string, unknown>) => {
 						// Reuse an existing key that differs only in case rather
 						// than adding a near-duplicate property.
 						const existingKey =
 							Object.keys(fm).find((k) => k.toLowerCase() === key.toLowerCase()) ?? key;
 						fm[existingKey] = value;
-					}),
+					});
+				},
 				"property set on"
 			);
 		},
@@ -395,11 +475,24 @@ export function batchMoveFiles(ctx: BatchOpsContext): void {
 		placeholder: "Folder path, e.g. Archive/2026",
 		cta: "Move files",
 		onSubmit: (raw) => {
-			const folder = normalizePath(raw.trim());
-			if (!folder) return;
+			// Test before normalizePath: in the app it turns "" into "/".
+			const typed = raw.trim();
+			if (!typed) return;
 			void (async () => {
+				let folder = normalizePath(typed);
 				try {
-					if (!ctx.app.vault.getAbstractFileByPath(folder)) await ctx.app.vault.createFolder(folder);
+					// A folder typed in another case is the same folder on Windows and
+					// macOS (createFolder would throw "already exists"): use its real path.
+					const existingPaths = ctx.app.vault
+						.getAllLoadedFiles()
+						.filter((entry): entry is TFolder => entry instanceof TFolder)
+						.map((entry) => entry.path);
+					// Obsidian's adapter flags a case-insensitive file system; on a
+					// case-sensitive one "archive" and "Archive" are different folders.
+					const caseInsensitive = (ctx.app.vault.adapter as { insensitive?: boolean }).insensitive !== false;
+					const existing = matchFolderPath(folder, existingPaths, caseInsensitive);
+					if (existing !== null) folder = existing;
+					else await ctx.app.vault.createFolder(folder);
 				} catch (err) {
 					console.error("[VaultSpotlight] move: could not create target folder", err);
 					new Notice(`Vault Spotlight: could not create the folder "${folder}": ${(err instanceof Error ? err.message : String(err))}`);
@@ -455,7 +548,7 @@ export function createMocFromResults(ctx: BatchOpsContext): void {
 		};
 	}).filter(Boolean) as Array<{ link: string; folder: string; snippet?: string }>;
 	if (rows.length === 0) return;
-	const stamp = new Date().toISOString().slice(0, 10);
+	const stamp = localStamp(new Date(), false);
 	const note = buildMocMarkdown(rows, { title: `Vault Spotlight MOC ${stamp}`, groupBy: "folder", includeSnippets: true });
 	void createExportNote(ctx, `MOC ${stamp}.md`, note, "MOC created");
 }

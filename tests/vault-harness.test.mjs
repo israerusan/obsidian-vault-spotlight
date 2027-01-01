@@ -7,6 +7,7 @@ import assert from "node:assert";
 import path from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
 import { createRequire } from "node:module";
+import esbuild from "esbuild";
 import { spawnSync } from "node:child_process";
 import fs from "node:fs";
 import os from "node:os";
@@ -269,6 +270,174 @@ function makeDenseVault(nLines) {
 	assert.deepEqual(a, b, "identical queries return identically-ordered results");
 }
 
+// --- 12b. Search-engine fixes that need a scratch vault ------------------------
+// A second bundle for the pieces the shared harness entry does not export. It pulls
+// in its own copy of the obsidian mock, so the vault loader it exports is the one
+// whose TFile class the bundled searchers see.
+const extraOut = path.join(__dirname, "harness", ".generated", "extra.mjs");
+await esbuild.build({
+	stdin: {
+		contents: [
+			'export { loadVaultApp } from "./vault.mjs";',
+			'export { EditorSearcher } from "../../src/search/EditorSearcher";',
+			'export { FileSearcher } from "../../src/search/FileSearcher";',
+			'export { ContentSearcher } from "../../src/search/ContentSearcher";',
+			'export { groupPattern, isTraversalOnlyFailure } from "../../src/search/RipgrepSearcher";',
+		].join("\n"),
+		resolveDir: path.join(__dirname, "harness"),
+		loader: "js",
+	},
+	outfile: extraOut,
+	bundle: true,
+	platform: "node",
+	format: "esm",
+	target: "es2020",
+	alias: { obsidian: path.join(__dirname, "harness", "obsidian-mock.mjs") },
+	logLevel: "silent",
+	banner: { js: "import { createRequire as __vsCreateRequire } from 'node:module'; const require = __vsCreateRequire(import.meta.url);" },
+});
+const x = await import(pathToFileURL(extraOut).href);
+const DOTTED_I = String.fromCharCode(0x130); // İ
+const I_DOT = String.fromCharCode(0x69, 0x307); // what "İ".toLowerCase() yields
+
+// S1: a deferred background tab has no view.file; its path is in the saved state.
+{
+	const { app: eApp } = x.loadVaultApp(vaultDir);
+	const deferredLeaf = {
+		view: { getViewType: () => "markdown" },
+		getDisplayText: () => "Roadmap",
+		getViewState: () => ({ type: "markdown", state: { file: "Projects/Roadmap.md" } }),
+	};
+	const missingLeaf = {
+		view: { getViewType: () => "markdown" },
+		getDisplayText: () => "Ghost",
+		getViewState: () => ({ type: "markdown", state: { file: "Nope.md" } }),
+	};
+	eApp.workspace.iterateAllLeaves = (cb) => [deferredLeaf, missingLeaf].forEach(cb);
+	const editors = new x.EditorSearcher(eApp);
+	assert.ok(editors.openFilePaths().has("Projects/Roadmap.md"), "a deferred tab counts as an open file (open-file boost)");
+	assert.ok(!editors.openFilePaths().has("Nope.md"), "a saved path Obsidian does not know is not an open file");
+	const rows = editors.search("");
+	const roadmapRow = rows.find((r) => r.leaf === deferredLeaf);
+	assert.ok(roadmapRow && roadmapRow.file && roadmapRow.file.path === "Projects/Roadmap.md", "editors search resolves the deferred tab's file");
+	assert.equal(roadmapRow.title, "Roadmap", "…and titles it by the note's basename");
+	assert.ok(rows.find((r) => r.leaf === missingLeaf).file === null, "an unknown saved path stays file-less");
+
+	// Sidebar panes that were not loaded this session still name the note they
+	// showed last time: that note is not open.
+	const ignoredLeaf = {
+		view: { getViewType: () => "outline" },
+		getDisplayText: () => "Outline",
+		getViewState: () => ({ type: "outline", state: { file: "Signals.md" } }),
+	};
+	eApp.workspace.iterateAllLeaves = (cb) => [deferredLeaf, ignoredLeaf].forEach(cb);
+	const open = new x.EditorSearcher(eApp).openFilePaths();
+	assert.ok(!open.has("Signals.md"), "a deferred pane of an ignored view type does not make its saved note open");
+	assert.ok(open.has("Projects/Roadmap.md"), "a deferred markdown tab still counts as open");
+}
+
+// X1-1: which rg failures still yield a usable (partial) result.
+{
+	const t = x.isTraversalOnlyFailure;
+	assert.equal(t("rg: ./broken: The system cannot find the file specified. (os error 2)\n"), true, "a dangling link");
+	assert.equal(t("rg: File system loop found: ./a/loop points to an ancestor ./a\n"), true, "a link loop");
+	assert.equal(
+		t("rg: ./broken: No such file or directory (os error 2)\nrg: File system loop found: ./a/loop points to an ancestor ./a\r\n"),
+		true,
+		"several traversal errors"
+	);
+	assert.equal(t("rg: regex parse error:\n    (?:foo\n    ^\nerror: unclosed group\n"), false, "a bad pattern");
+	assert.equal(t(""), false, "empty stderr");
+	assert.equal(t("  \n"), false, "blank stderr");
+	assert.equal(
+		t("rg: ./broken: No such file or directory (os error 2)\nrg: unrecognized flag --bogus\n"),
+		false,
+		"a traversal error mixed with another error"
+	);
+}
+
+// S5 + S6: the label says where the match was, and a folder one edit from the
+// query no longer drags every file inside it into the results.
+{
+	const dir = fs.mkdtempSync(path.join(os.tmpdir(), "vs-label-"));
+	try {
+		fs.mkdirSync(path.join(dir, "Rest API"));
+		fs.writeFileSync(path.join(dir, "Rest API", "Auth.md"), "# Auth\n");
+		fs.writeFileSync(path.join(dir, "Rest API", "Tokens.md"), "# Tokens\n");
+		fs.writeFileSync(path.join(dir, "Plan.md"), "# Plan\n");
+		fs.writeFileSync(path.join(dir, "Alias.md"), "---\naliases: [Zeppelin]\n---\n");
+		const { app: lApp } = x.loadVaultApp(dir);
+		const search = (tokens) =>
+			new x.FileSearcher(lApp).search({
+				textTokens: tokens, phrases: [], exclusions: [], folderIncludes: [], pathTerms: [], nameTerms: [],
+				tags: [], properties: [], extFilters: [], recentPaths: [], starredPaths: [],
+				includeCanvas: false, includePdf: false, includeBases: false, limit: 50,
+			});
+		const folderHit = search(["rest"]).find((r) => r.file.path === "Rest API/Auth.md");
+		assert.ok(folderHit, "a folder-name query still finds the files inside it");
+		assert.equal(folderHit.primaryMatch, "path", "a folder-only match is labelled 'path'");
+		const nameHit = search(["auth"]).find((r) => r.file.path === "Rest API/Auth.md");
+		assert.equal(nameHit.primaryMatch, "filename", "a basename match is labelled 'filename'");
+		const aliasHit = search(["zeppelin"]).find((r) => r.file.path === "Alias.md");
+		assert.equal(aliasHit.primaryMatch, "alias", "an alias match is labelled 'alias'");
+		assert.equal(
+			search(["test"]).filter((r) => r.file.path.startsWith("Rest API/")).length,
+			0,
+			"'test' (one edit from the folder 'Rest') no longer matches every file in it"
+		);
+		assert.ok(search(["plam"]).some((r) => r.file.basename === "Plan"), "typo tolerance still works on basenames");
+	} finally {
+		fs.rmSync(dir, { recursive: true, force: true });
+	}
+}
+
+// S9: a frecency entry dated in the future must not out-boost a note actually
+// opened 20 times today.
+{
+	const FUTURE = Date.now() + 3650 * 86400000;
+	const ranked = fileSearch({
+		frecency: {
+			"Launch.md": { count: 1, last: FUTURE },
+			"Projects/Roadmap.md": { count: 20, last: Date.now() },
+		},
+	});
+	const paths = ranked.map((r) => r.file.path);
+	assert.ok(
+		paths.includes("Projects/Roadmap.md") && paths.includes("Launch.md") && paths.indexOf("Projects/Roadmap.md") < paths.indexOf("Launch.md"),
+		"a note opened 20 times today outranks a future-dated single open"
+	);
+	// A negative count contributes nothing rather than subtracting.
+	const neg = fileSearch({ frecency: { "Launch.md": { count: -50, last: Date.now() } } });
+	const base = fileSearch({});
+	assert.ok(
+		neg.find((r) => r.file.path === "Launch.md").score >= base.find((r) => r.file.path === "Launch.md").score,
+		"a negative frecency count never lowers a score"
+	);
+}
+
+// S7: highlight offsets stay on the right characters after a dotted capital İ.
+{
+	const dir = fs.mkdtempSync(path.join(os.tmpdir(), "vs-turkish-"));
+	try {
+		const line = `${DOTTED_I}stanbul ve ${DOTTED_I}zmir toplantı notları`;
+		fs.writeFileSync(path.join(dir, "Tr.md"), `${line}\n`);
+		const tr = new x.ContentSearcher(x.loadVaultApp(dir).app, "rg");
+		const hits = await tr.search("toplantı", { useRipgrep: false, limit: 10 });
+		assert.equal(hits.length, 1, "the Turkish line is found");
+		const marked = hits[0].matchIndices.map((i) => hits[0].snippet[i]).join("");
+		assert.equal(marked, "toplantı", "the highlighted characters spell exactly the query");
+		tr.dispose();
+	} finally {
+		fs.rmSync(dir, { recursive: true, force: true });
+	}
+}
+
+// S3 (pattern half): the lowercased İ (i + U+0307) also accepts a literal İ.
+assert.ok(
+	x.groupPattern([`${I_DOT}stanbul`]).includes(`(?:${I_DOT}|${DOTTED_I})`),
+	"groupPattern lets a lowercased İ match either spelling"
+);
+
 // --- 13. Ripgrep integration: recall, column-parity, and ordering vs fallback --
 // Probe rg availability INDEPENDENTLY (not via the searcher) so the ripgrep-specific
 // regression coverage can't silently no-op: if rg is installed, the checks are
@@ -446,9 +615,97 @@ if (rgInstalled) {
 		slow.dispose();
 	}
 
+	// S2: Obsidian treats README.MD as a note and follows symlinked/junction
+	// folders; ripgrep must search both, with the same rows as the fallback.
+	let rgParityChecks = 0;
+	const assertRgParity = async (rc, query, label, expectKeys) => {
+		const viaRgRows = await rc.search(query, { useRipgrep: true, limit: 50 });
+		const viaIndexRows = await rc.search(query, { useRipgrep: false, limit: 50 });
+		assert.ok(viaRgRows.length > 0 && viaRgRows.every((r) => r.engine === "ripgrep"), `${label}: answered by ripgrep`);
+		assert.deepEqual(viaRgRows.map(keyOf), viaIndexRows.map(keyOf), `${label}: ripgrep equals the fallback`);
+		if (expectKeys) assert.deepEqual(viaRgRows.map(keyOf).sort(), expectKeys.slice().sort(), `${label}: expected rows`);
+		rgParityChecks++;
+	};
+	{
+		const dir = fs.mkdtempSync(path.join(os.tmpdir(), "vs-follow-"));
+		const outside = fs.mkdtempSync(path.join(os.tmpdir(), "vs-outside-"));
+		try {
+			fs.writeFileSync(path.join(dir, "Upper.MD"), "zebrafoxtrot in an upper-case extension\n");
+			fs.writeFileSync(path.join(dir, "Plain.md"), "zebrafoxtrot in a plain note\n");
+			fs.writeFileSync(path.join(outside, "Out.md"), "zebrafoxtrot behind a link\n");
+			let linked = true;
+			try {
+				fs.symlinkSync(outside, path.join(dir, "linked"), "junction");
+			} catch (err) {
+				linked = false;
+				console.log(`  (!! could not create a directory link (${err.code}): the symlink/junction assertion is SKIPPED)`);
+			}
+			const fc = new ContentSearcher(loadVaultApp(dir).app, "rg");
+			const expected = ["Plain.md:1", "Upper.MD:1", ...(linked ? ["linked/Out.md:1"] : [])];
+			await assertRgParity(fc, "zebrafoxtrot", linked ? "upper-case extension + linked folder" : "upper-case extension", expected);
+			fc.dispose();
+		} finally {
+			fs.rmSync(dir, { recursive: true, force: true });
+			fs.rmSync(outside, { recursive: true, force: true });
+		}
+	}
+
+	// X1-1: one dangling folder link makes rg exit 2 (stdout still holds every
+	// match); ripgrep must still answer instead of the search falling back.
+	let danglingChecks = 0;
+	{
+		const dir = fs.mkdtempSync(path.join(os.tmpdir(), "vs-dangling-"));
+		const gone = fs.mkdtempSync(path.join(os.tmpdir(), "vs-gone-"));
+		try {
+			fs.writeFileSync(path.join(dir, "Plain.md"), "quokkafoxtrot in a plain note\n");
+			fs.writeFileSync(path.join(dir, "Second.md"), "another quokkafoxtrot line\n");
+			let linked = true;
+			try {
+				fs.symlinkSync(gone, path.join(dir, "dangling"), "junction");
+				fs.rmSync(gone, { recursive: true, force: true });
+			} catch (err) {
+				linked = false;
+				console.log(`  (!! could not create a directory link (${err.code}): the dangling-link assertion is SKIPPED)`);
+			}
+			if (linked) {
+				const dc = new ContentSearcher(loadVaultApp(dir).app, "rg");
+				await assertRgParity(dc, "quokkafoxtrot", "dangling folder link", ["Plain.md:1", "Second.md:1"]);
+				danglingChecks++;
+				dc.dispose();
+			}
+		} finally {
+			fs.rmSync(dir, { recursive: true, force: true });
+			fs.rmSync(gone, { recursive: true, force: true });
+		}
+	}
+
+	// S3: a query with a dotted capital İ finds the same lines under ripgrep, in
+	// exact mode and in anchor mode (over five words, fixed strings).
+	{
+		const dir = fs.mkdtempSync(path.join(os.tmpdir(), "vs-istanbul-"));
+		try {
+			fs.writeFileSync(
+				path.join(dir, "Tr.md"),
+				[
+					`${DOTTED_I}stanbul toplantı`,
+					`${DOTTED_I}STANBUL`,
+					"istanbul plain lowercase",
+					`${DOTTED_I}stanbul toplantı ve bu bir not`,
+				].join("\n") + "\n"
+			);
+			const tc = new ContentSearcher(loadVaultApp(dir).app, "rg");
+			await assertRgParity(tc, `${DOTTED_I}stanbul`, "İstanbul (exact mode)");
+			await assertRgParity(tc, `${DOTTED_I}stanbul toplantı ve bu bir not`, "İstanbul + 5 words (anchor mode)", ["Tr.md:4"]);
+			tc.dispose();
+		} finally {
+			fs.rmSync(dir, { recursive: true, force: true });
+		}
+	}
+
 	rgSearcher.dispose();
 	delete globalThis.window;
-	console.log("  (ripgrep engine used: recall + column + ordered-parity all enforced against rg)");
+	assert.ok(rgParityChecks >= 3, "the S2/S3 ripgrep parity assertions actually executed");
+	console.log(`  (ripgrep engine used: recall + column + ordered-parity all enforced against rg; ${rgParityChecks} S2/S3 parity checks ran; dangling-link check ran: ${danglingChecks === 1})`);
 } else {
 	console.log("  (rg not installed on this machine — ripgrep-specific checks skipped)");
 }

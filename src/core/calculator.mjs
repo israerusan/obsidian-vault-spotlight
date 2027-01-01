@@ -88,14 +88,37 @@ function fromCelsius(value, unit) {
 	return value + 273.15;
 }
 
+/**
+ * Parse one number as typed. A comma is legal only as thousands grouping
+ * ("1,234.5"); any other use ("1,5", "12,50") is NaN, because it is a decimal
+ * comma in many locales and reading it as grouping gives a 10x-100x wrong answer.
+ * A leading "-" is allowed.
+ */
+function parseNumber(str) {
+	const s = String(str);
+	const unsigned = s.startsWith("-") ? s.slice(1) : s;
+	let digits;
+	if (unsigned.includes(",")) {
+		if (!/^\d{1,3}(?:,\d{3})+(?:\.\d+)?$/.test(unsigned)) return NaN;
+		digits = unsigned.replace(/,/g, "");
+	} else {
+		if (!/^(?:\d+\.?\d*|\.\d+)$/.test(unsigned)) return NaN;
+		digits = unsigned;
+	}
+	const n = Number(digits);
+	return s.startsWith("-") ? -n : n;
+}
+
 /** Trim trailing zeros and cap at 6 significant decimals for display. */
 function formatNumber(value) {
 	if (!Number.isFinite(value)) return String(value);
 	if (Number.isInteger(value)) return value.toLocaleString("en-US");
-	const rounded = Number(value.toFixed(6));
 	// A tiny but non-zero result would round to "0" and read as an exact zero —
 	// show exponential notation instead so it isn't mistaken for nothing.
-	if (rounded === 0 && value !== 0) return value.toExponential(2);
+	if (Math.abs(value) < 1e-6) return value.toExponential(2);
+	// Below 1, keep six significant digits (toFixed(6) would turn 0.0000015 into
+	// 0.000002); otherwise cap at six decimals.
+	const rounded = Math.abs(value) < 1 ? Number(value.toPrecision(6)) : Number(value.toFixed(6));
 	const [intPart, decPart] = String(rounded).split(".");
 	const withThousands = Number(intPart).toLocaleString("en-US");
 	return decPart ? `${withThousands}.${decPart}` : withThousands;
@@ -118,19 +141,27 @@ const OPERATORS = {
 function tokenizeMath(input) {
 	const tokens = [];
 	let i = 0;
-	const s = input.replace(/,/g, ""); // drop thousands separators
+	const s = input;
+	// Each token records whether whitespace came right before it: evalMathTokens
+	// needs that to tell "20% + 5" (a percent) from "7 % -2" (modulo).
+	let start = 0;
+	const push = (token) => tokens.push({ ...token, spaceBefore: start > 0 && s[start - 1] === " " });
 	while (i < s.length) {
 		const ch = s[i];
 		if (ch === " ") { i++; continue; }
+		start = i;
 		if (/[0-9.]/.test(ch)) {
+			// Commas are scanned as part of the number so parseNumber can accept
+			// them as thousands grouping only ("1,000") and reject the rest ("1,5").
 			let num = "";
-			while (i < s.length && /[0-9.]/.test(s[i])) num += s[i++];
-			if ((num.match(/\./g) || []).length > 1) return null; // 1.2.3
-			tokens.push({ type: "num", value: Number(num) });
+			while (i < s.length && /[0-9.,]/.test(s[i])) num += s[i++];
+			const value = parseNumber(num);
+			if (Number.isNaN(value)) return null; // 1.2.3, 1,5
+			push({ type: "num", value });
 			continue;
 		}
 		if (ch === "(" || ch === ")") {
-			tokens.push({ type: ch === "(" ? "lparen" : "rparen" });
+			push({ type: ch === "(" ? "lparen" : "rparen" });
 			i++;
 			continue;
 		}
@@ -139,11 +170,11 @@ function tokenizeMath(input) {
 			const prev = tokens.pop();
 			let exp = s[++i] === "+" || s[i] === "-" ? s[i++] : "";
 			while (i < s.length && /[0-9]/.test(s[i])) exp += s[i++];
-			tokens.push({ type: "num", value: Number(`${prev.value}e${exp}`) });
+			tokens.push({ type: "num", value: Number(`${prev.value}e${exp}`), spaceBefore: prev.spaceBefore });
 			continue;
 		}
 		if (ch in OPERATORS) {
-			tokens.push({ type: "op", value: ch });
+			push({ type: "op", value: ch });
 			i++;
 			continue;
 		}
@@ -167,6 +198,17 @@ function evalMathTokens(tokens) {
 		} else if (t.type === "op") {
 			const op = t.value;
 			if (!prevWasValue && (op === "-" || op === "+")) {
+				// A sign right after "%" is ambiguous: "20% + 5" reads as a percentage,
+				// "7 % -2" as modulo by a signed number. Spacing decides: modulo only
+				// when the % has whitespace before it and the sign is written directly
+				// against the next number. Anything else gives no answer rather than
+				// a wrong one.
+				const prev = tokens[k - 1];
+				if (prev && prev.type === "op" && prev.value === "%") {
+					const next = tokens[k + 1];
+					const moduloBySigned = prev.spaceBefore && next && next.type === "num" && !next.spaceBefore;
+					if (!moduloBySigned) return null;
+				}
 				// Unary plus is a no-op; unary minus negates the next operand.
 				if (op === "-") ops.push({ type: "unary" });
 				prevWasValue = false;
@@ -237,6 +279,8 @@ function evaluateArithmetic(input) {
 	if (!/\d/.test(input)) return null;
 	const tokens = tokenizeMath(input);
 	if (!tokens || tokens.length === 0) return null;
+	// A lone signed number ("-5") is a search term, not a calculation.
+	if (tokens.filter((t) => t.type === "num").length < 2) return null;
 	return evalMathTokens(tokens);
 }
 
@@ -247,16 +291,16 @@ function evaluatePercent(input) {
 	const lower = input.toLowerCase();
 	const ofMatch = lower.match(/^([\d.,]+)\s*%\s*of\s*([\d.,]+)$/);
 	if (ofMatch) {
-		const pct = Number(ofMatch[1].replace(/,/g, ""));
-		const base = Number(ofMatch[2].replace(/,/g, ""));
+		const pct = parseNumber(ofMatch[1]);
+		const base = parseNumber(ofMatch[2]);
 		if (Number.isFinite(pct) && Number.isFinite(base)) {
 			return { value: (pct / 100) * base, note: `${formatNumber(pct)}% of ${formatNumber(base)}` };
 		}
 	}
 	const addMatch = lower.match(/^([\d.,]+)\s*([+-])\s*([\d.,]+)\s*%$/);
 	if (addMatch) {
-		const base = Number(addMatch[1].replace(/,/g, ""));
-		const pct = Number(addMatch[3].replace(/,/g, ""));
+		const base = parseNumber(addMatch[1]);
+		const pct = parseNumber(addMatch[3]);
 		if (Number.isFinite(base) && Number.isFinite(pct)) {
 			const delta = (pct / 100) * base;
 			const value = addMatch[2] === "+" ? base + delta : base - delta;
@@ -276,7 +320,7 @@ function evaluateConversion(input, rates, customCodes = new Set()) {
 		// common real case ("-40 c to f"), where sub-zero values are legitimate.
 		.match(/^(-?[\d.,]+)\s*([a-z°]+)\s*(?:to|in|as|=|>)\s*([a-z°]+)$/);
 	if (!match) return null;
-	const value = Number(match[1].replace(/,/g, ""));
+	const value = parseNumber(match[1]);
 	if (!Number.isFinite(value)) return null;
 	const from = match[2].replace(/°/g, "");
 	const to = match[3].replace(/°/g, "");

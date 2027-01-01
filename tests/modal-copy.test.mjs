@@ -63,43 +63,69 @@ assert.equal(getPreviewFocusText({ kind: "symbol", text: "Implementation" }), "I
 assert.equal(getPreviewFocusText({ kind: "file" }), "", "plain file rows do not force preview focus text");
 
 // --- Shortcut hints ---------------------------------------------------------
-const calcHints = getShortcutHints({ itemKind: "calc", defaultNewTab: false, isPro: true });
+const fmt = (hints) => hints.map((hint) => `${hint.keys.join("+")}:${hint.label}`);
+
 assert.deepEqual(
-	calcHints.map((hint) => `${hint.keys.join("+")}:${hint.label}`),
-	[
-		"↑+↓:navigate",
-		"↵:copy",
-		"Shift+↵:insert",
-		"Ctrl+K:actions",
-		"Tab:next mode",
-		"Shift+Tab:previous mode",
-	],
+	fmt(getShortcutHints({ itemKind: "calc", defaultNewTab: false })),
+	["↑+↓:navigate", "↵:copy", "Shift+↵:insert", "Ctrl+K:actions", "Tab:switch mode"],
 	"calc hints match actual copy/insert behavior"
 );
 
-const fileHints = getShortcutHints({ itemKind: "file", defaultNewTab: true, isPro: true, modifierLabel: "Cmd" });
+const fileChips = ["↑+↓:navigate", "↵:open", "Cmd+↵:same tab", "Cmd+K:actions", "Tab:switch mode"];
 assert.deepEqual(
-	fileHints.map((hint) => `${hint.keys.join("+")}:${hint.label}`),
-	[
-		"↑+↓:navigate",
-		"↵:open",
-		"Cmd+↵:same tab",
-		"Shift+↵:new note",
-		"Cmd+K:actions",
-		"Cmd+D:star",
-		"Cmd+Shift+Space:check",
-		"Tab:next mode",
-		"Shift+Tab:previous mode",
-	],
-	"file hints include open variants, Pro file actions, and platform modifier labels"
+	fmt(getShortcutHints({ itemKind: "file", defaultNewTab: true, modifierLabel: "Cmd" })),
+	fileChips,
+	"file hints: navigate, open, one secondary, actions, switch mode, with the platform modifier"
+);
+assert.deepEqual(
+	fmt(getShortcutHints({ itemKind: "file", defaultNewTab: true, isPro: true, modifierLabel: "Cmd" })),
+	fileChips,
+	"Pro and free show the same file footer (star and check live in the help overlay)"
 );
 
-// Windows/Linux keep Ctrl+Space; only the Mac (where Cmd+Space is the system
-// Spotlight) shows the Shift alias, and the Mac names Alt "Option".
-assert.ok(
-	getShortcutHints({ itemKind: "file", isPro: true, modifierLabel: "Ctrl" }).some((h) => h.keys.join("+") === "Ctrl+Space"),
-	"non-Mac hints keep Ctrl+Space"
+assert.deepEqual(
+	fmt(getShortcutHints({ itemKind: "command" })),
+	["↑+↓:navigate", "↵:run", "Ctrl+K:actions", "Tab:switch mode"],
+	"command hints"
 );
+
+assert.deepEqual(
+	fmt(getShortcutHints({ itemKind: null })),
+	["↑+↓:navigate", "↵:open", "Ctrl+↵:new tab", "Tab:switch mode"],
+	"no selection falls back to open + new tab, without an actions chip"
+);
+
+// "save search" (Mod+S) needs a query and sits right before the mode chip.
+assert.deepEqual(
+	fmt(getShortcutHints({ itemKind: "file", hasQuery: true })),
+	["↑+↓:navigate", "↵:open", "Ctrl+↵:new tab", "Ctrl+K:actions", "Ctrl+S:save search", "Tab:switch mode"],
+	"a non-empty query adds save search before switch mode"
+);
+assert.deepEqual(
+	fmt(getShortcutHints({ itemKind: "file", hasQuery: false })),
+	fmt(getShortcutHints({ itemKind: "file" })),
+	"hasQuery defaults to false"
+);
+assert.deepEqual(
+	fmt(getShortcutHints({ itemKind: "calc", hasQuery: true })),
+	["↑+↓:navigate", "↵:copy", "Shift+↵:insert", "Ctrl+K:actions", "Ctrl+S:save search", "Tab:switch mode"],
+	"calc with a query"
+);
+
+// Everything the footer dropped is still in the complete help overlay.
+{
+	const help = getHelpSections({ isPro: true, modifierLabel: "Ctrl" }).flatMap((s) => s.entries);
+	const has = (keys, label) => help.some((e) => e.keys.join("+") === keys && label.test(e.label));
+	assert.ok(has("Shift+↵", /new note/i), "help lists new note");
+	assert.ok(has("Shift+Tab", /previous mode/i), "help lists previous mode");
+	assert.ok(has("Alt+↵", /actions menu/i), "help lists the result actions menu");
+	assert.ok(has("Ctrl+D", /star/i), "help lists star");
+	assert.ok(has("Ctrl+Space", /check/i), "help lists check");
+	assert.ok(has("Ctrl+S", /workflow/i), "help lists save workflow");
+}
+
+// The Mac names Alt "Option" and shows the Cmd+Shift+Space check alias; Windows/Linux
+// keep Ctrl+Space. The footer no longer carries the check chip on either.
 {
 	const macHelp = getHelpSections({ isPro: true, modifierLabel: "Cmd" }).flatMap((s) => s.entries).map((e) => e.keys.join("+"));
 	assert.ok(macHelp.includes("Option+↵") && macHelp.includes("Cmd+Option+↵"), "Mac help names the Option key");
@@ -109,10 +135,9 @@ assert.ok(
 	assert.ok(winHelp.includes("Alt+↵") && winHelp.includes("Ctrl+Space"), "Windows help keeps Alt and Ctrl+Space");
 }
 
-const historyHints = getShortcutHints({ itemKind: "history", defaultNewTab: false, isPro: true });
 assert.deepEqual(
-	historyHints.map((hint) => `${hint.keys.join("+")}:${hint.label}`),
-	["↑+↓:navigate", "↵:search again", "Tab:next mode", "Shift+Tab:previous mode"],
+	fmt(getShortcutHints({ itemKind: "history", defaultNewTab: false })),
+	["↑+↓:navigate", "↵:search again", "Tab:switch mode"],
 	"history hints avoid dead shortcuts like new note or actions"
 );
 

@@ -94,8 +94,16 @@ export class WorkerIndex {
 			this.pending.delete(msg.id);
 			entry.resolve(msg.results ?? []);
 		};
-		this.worker.onerror = () => this.failPending(new Error("content index worker error"));
-		this.worker.onmessageerror = () => this.failPending(new Error("content index worker message error"));
+		// An error with nothing pending would otherwise be lost, and the next search
+		// would post to a dead worker and wait out its whole timeout. Remember it.
+		this.worker.onerror = () => {
+			this.dead = true;
+			this.failPending(new Error("content index worker error"));
+		};
+		this.worker.onmessageerror = () => {
+			this.dead = true;
+			this.failPending(new Error("content index worker message error"));
+		};
 	}
 
 	/**
@@ -132,6 +140,8 @@ export class WorkerIndex {
 		return build;
 	}
 
+	/** Set once the worker errored or was disposed; every later search fails at once. */
+	private dead = false;
 	/** True while a scan is running in the worker. */
 	private scanning = false;
 	/**
@@ -150,7 +160,10 @@ export class WorkerIndex {
 		excluded: string[],
 		isCurrent: () => boolean = () => true
 	): Promise<WorkerIndexRow[]> {
+		if (this.dead) throw new Error("content index worker failed");
 		await this.ensureBuilt();
+		// The worker may have failed while the index was building.
+		if (this.dead) throw new Error("content index worker failed");
 		// The first search on a cold index waits for the build; a query typed in
 		// the meantime makes it obsolete, so don't start its full scan.
 		if (!isCurrent()) throw new WorkerSupersededError();
@@ -250,6 +263,7 @@ export class WorkerIndex {
 	}
 
 	dispose(): void {
+		this.dead = true;
 		this.epoch++; // stop any in-flight build loop
 		this.buildPromise = null;
 		this.failPending(new Error("content index worker disposed"));

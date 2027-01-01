@@ -1,5 +1,6 @@
 import assert from "assert";
 import {
+	applyPrefixEdit,
 	DEFAULT_MODE_PREFIXES,
 	DEFAULT_ESCAPE_CHAR,
 	detectModeFromPrefix,
@@ -183,5 +184,33 @@ assert.deepEqual(quoted.textTokens, ["report"]);
 const plainPhrase = parseAdvancedQuery('"launch plan" -archive');
 assert.deepEqual(plainPhrase.phrases, ["launch plan"], "standalone quoted phrases still work");
 assert.deepEqual(plainPhrase.exclusions, ["archive"]);
+
+// --- applyPrefixEdit: each edit starts from the state the field was focused with ---
+
+{
+	const base = { ...DEFAULT_MODE_PREFIXES };
+	const first = applyPrefixEdit(base, "!", "content", ":");
+	assert.equal(first.prefixes.content, ":", "half-typed ':' takes the content trigger");
+	assert.notEqual(first.prefixes.commands, ":", "and displaces the command trigger");
+
+	const second = applyPrefixEdit(base, "!", "content", "::");
+	assert.equal(second.prefixes.content, "::");
+	assert.equal(second.prefixes.commands, ":", "the transient collision leaves no trace once '::' is typed");
+
+	// What the tab did before: feeding each keystroke's result into the next edit.
+	const chained = normalizeModePrefixes({
+		...normalizeModePrefixes({ ...base, content: ":" }),
+		content: "::",
+	});
+	assert.notEqual(chained.commands, ":", "chained normalisation leaves the command trigger displaced");
+
+	const bang = applyPrefixEdit(base, "!", "content", "!");
+	assert.equal(bang.prefixes.content, "!");
+	assert.notEqual(bang.escapeChar, "!", "an escape char equal to a trigger is moved off it");
+
+	const back = applyPrefixEdit(base, "!", "content", ">");
+	assert.equal(back.escapeChar, "!", "changing the trigger away again restores the escape char");
+	assert.deepEqual(back.prefixes, base);
+}
 
 console.log("mode-trigger tests passed");

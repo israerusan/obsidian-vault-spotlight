@@ -28,6 +28,19 @@ export interface ContentSearchResult {
 export function snippetMatchIndices(snippet: string, tokens: string[]): number[] {
 	if (tokens.length === 0) return [];
 	const low = snippet.toLowerCase();
+	// Lowercasing is not length-preserving for U+0130 ("İ" becomes "i" + U+0307, the
+	// only such BMP character), so positions in `low` drift right of the original
+	// after each one. Map each lowercased position back to its source character.
+	let map: number[] | null = null;
+	if (low.length !== snippet.length) {
+		map = [];
+		for (let i = 0; i < snippet.length; i++) {
+			map.push(i);
+			if (snippet.charCodeAt(i) === 0x130) map.push(i);
+		}
+		// Some other length change we can't map: mark nothing rather than the wrong text.
+		if (map.length !== low.length) return [];
+	}
 	const marked = new Set<number>();
 	for (const token of tokens) {
 		if (!token) continue;
@@ -35,7 +48,7 @@ export function snippetMatchIndices(snippet: string, tokens: string[]): number[]
 		for (;;) {
 			const at = low.indexOf(token, from);
 			if (at === -1) break;
-			for (let k = at; k < at + token.length; k++) marked.add(k);
+			for (let k = at; k < at + token.length; k++) marked.add(map ? map[k] : k);
 			from = at + token.length;
 		}
 	}

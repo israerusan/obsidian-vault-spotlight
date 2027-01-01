@@ -97,4 +97,35 @@ approx(evaluateExpression("2^-3").value, 0.125, "negative exponent");
 	assert.equal(evaluateExpression("40 eur to jpy", { customCodes: ["eur"] }).customRates, false, "one side still a sample rate");
 }
 
+// A lone signed number is not a calculation.
+assert.equal(evaluateExpression("-5"), null, "-5 alone is not a calc");
+assert.equal(evaluateExpression("+5"), null, "+5 alone is not a calc");
+
+// "%" is modulo; a sign right after it is ambiguous, so there is no answer.
+assert.equal(evaluateExpression("20% + 5"), null, "20% + 5 is null");
+assert.equal(evaluateExpression("50% - 10"), null, "50% - 10 is null");
+assert.equal(evaluateExpression("100 + 10% + 5"), null, "100 + 10% + 5 is null");
+assert.equal(evaluateExpression("10 % 3")?.value, 1, "binary modulo still works");
+// Spacing tells a percent ("20%") from modulo by a signed number ("7 % -2").
+assert.equal(evaluateExpression("7 % -2")?.value, 1, "modulo by a negative number");
+assert.equal(evaluateExpression("7 % +2")?.value, 1, "modulo by a signed positive number");
+assert.equal(evaluateExpression("20%+5"), null, "20%+5 is null");
+assert.equal(evaluateExpression("1234567.891%-100"), null, "a percent with no space before it is null");
+assert.equal(evaluateExpression("7 % - 2"), null, "a sign spaced from its number is null");
+assert.equal(evaluateExpression("-7 % 2")?.value, -1, "a leading unary minus is unaffected");
+
+// A comma is thousands grouping only; a decimal comma gets no answer.
+assert.equal(evaluateExpression("1,5 km to mi"), null, "1,5 km to mi is null");
+assert.equal(evaluateExpression("1,5 + 2"), null, "1,5 + 2 is null");
+assert.equal(evaluateExpression("12,50 usd to eur"), null, "12,50 usd to eur is null");
+assert.equal(evaluateExpression("1,000 + 500")?.value, 1500, "grouped thousands still add");
+assert.equal(evaluateExpression("1,000 km to m")?.value, 1000000, "grouped thousands convert");
+assert.equal(evaluateExpression("1,00 + 2"), null, "a group of two digits is not grouping");
+
+// Small results keep their significant digits.
+assert.equal(evaluateExpression("1500 b to gb").formatted.split(" ")[0], "0.0000015", "1500 b to gb keeps 0.0000015");
+assert.equal(evaluateExpression("1 s to d").formatted.split(" ")[0], "0.0000115741", "1 s to d keeps six significant digits");
+assert.equal(evaluateExpression("5 - 5").formatted, "0", "zero still prints as 0");
+assert.equal(evaluateExpression("1 / 3").formatted, "0.333333", "below 1 keeps six significant digits");
+
 console.log("calculator tests passed");

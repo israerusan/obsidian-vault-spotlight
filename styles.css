@@ -3,7 +3,8 @@
    A tight, deliberate scale so the modal reads as one system. Everything
    below references these; there are no ad-hoc radii or font sizes.
    ========================================================================== */
-.vault-spotlight-modal {
+.vault-spotlight-modal,
+.vault-spotlight-settings {
 	/* Radius ramp: xs covers the 3px accents (selection bar, marks) that used to
 	   be ad-hoc; sm/md/lg are the structural steps. */
 	--vs-radius-xs: 3px;
@@ -22,7 +23,7 @@
 	--vs-fz-meta: var(--font-ui-small, 13px); /* ~13px */
 	--vs-fz-body: var(--font-ui-small, 13px); /* ~13px */
 	--vs-fz-title: var(--font-ui-medium, 15px); /* ~15px */
-	--vs-fz-input: var(--font-ui-medium, 15px); /* ~15px */
+	--vs-fz-input: calc(var(--font-ui-medium, 15px) * 1.15); /* ~17px */
 	/* Spacing scale — the modal's paddings come from here, not ad-hoc pixels, so
 	   the vertical/horizontal rhythm stays on a single system. */
 	--vs-sp-1: 4px;
@@ -33,8 +34,12 @@
 	--vs-sp-6: 14px;
 	--vs-sp-7: 16px;
 	--vs-sp-8: 18px;
-	/* One shared match-highlight token, used in both the list and the preview. */
-	--vs-highlight-bg: color-mix(in srgb, var(--text-highlight-bg) 70%, var(--interactive-accent));
+	/* Background for matched terms in running text (snippets, preview). Current
+	   Obsidian no longer defines --text-highlight-bg (it is only an optional theme
+	   override behind --highlight-background), so an unguarded reference made the
+	   whole property invalid and every mark transparent; the chain ends in a fixed
+	   yellow so a match is always visible. */
+	--vs-highlight-bg: var(--text-highlight-bg, var(--highlight-background, rgba(255, 208, 0, 0.4)));
 	/* Selection fill — accent-tinted, distinct from a plain hover wash. */
 	--vs-selected-bg: color-mix(in srgb, var(--interactive-accent) 12%, var(--background-primary));
 	--vs-hover-bg: color-mix(in srgb, var(--background-modifier-hover) 60%, transparent);
@@ -115,6 +120,18 @@
 	}
 }
 
+/* Desktop launcher chrome: Obsidian's modal header (.modal-header, holding the
+   title) and its close button (.modal-close-button in older builds,
+   .modal-header-button in current ones) are not painted. Esc and a click outside
+   close the launcher, like the native quick switcher, and the empty header band
+   would otherwise sit above the search field with the "x" floating over the mode
+   badge. Mobile keeps the stock chrome and its close button. */
+body:not(.is-mobile) .modal-container.vault-spotlight-container .modal-header,
+body:not(.is-mobile) .modal-container.vault-spotlight-container .modal-close-button,
+body:not(.is-mobile) .modal-container.vault-spotlight-container .modal-header-button {
+	display: none;
+}
+
 .vault-spotlight-modal {
 	display: flex;
 	flex-direction: column;
@@ -127,7 +144,7 @@
 
 /* Header */
 .vault-spotlight-header {
-	padding: var(--vs-sp-7) var(--vs-sp-8) var(--vs-sp-5);
+	padding: var(--vs-sp-6) var(--vs-sp-7) var(--vs-sp-5);
 	border-bottom: 1px solid var(--background-modifier-border);
 	background: var(--background-primary);
 }
@@ -145,6 +162,44 @@
 	font-weight: 600;
 	letter-spacing: 0.02em;
 	color: var(--text-muted);
+}
+
+/* Desktop: the title row dissolves into the header grid so the search field, the
+   help button and the mode badge share one row, with the hints underneath. */
+body:not(.is-mobile) .vault-spotlight-header {
+	display: grid;
+	grid-template-columns: minmax(0, 1fr) auto;
+	align-items: center;
+	column-gap: var(--vs-sp-5);
+}
+
+body:not(.is-mobile) .vault-spotlight-title-row {
+	display: contents;
+}
+
+/* Still the launcher's accessible name; just not painted on desktop. */
+body:not(.is-mobile) .vault-spotlight-title {
+	position: absolute;
+	width: 1px;
+	height: 1px;
+	overflow: hidden;
+	clip-path: inset(50%);
+	white-space: nowrap;
+}
+
+body:not(.is-mobile) .vault-spotlight-input-wrap {
+	grid-column: 1;
+	grid-row: 1;
+}
+
+body:not(.is-mobile) .vault-spotlight-title-aside {
+	grid-column: 2;
+	grid-row: 1;
+}
+
+body:not(.is-mobile) .vault-spotlight-hint {
+	grid-column: 1 / -1;
+	grid-row: 2;
 }
 
 .vault-spotlight-mode-badge {
@@ -180,8 +235,12 @@
 	flex-shrink: 0;
 }
 
-/* Header help button — opens the shortcut cheatsheet (also bound to Mod+/). */
-.vault-spotlight-help-btn {
+/* Header help button — opens the shortcut cheatsheet (also bound to Mod+/).
+   The icon-only buttons below are all scoped under `.vault-spotlight-modal button`
+   so their resets (specificity 0,2,1) outrank Obsidian's own
+   `button:not(.clickable-icon)` chrome (0,1,1); a bare class would lose and the
+   control would render as a raised, bordered tile. */
+.vault-spotlight-modal button.vault-spotlight-help-btn {
 	display: flex;
 	align-items: center;
 	justify-content: center;
@@ -203,13 +262,13 @@
 	height: 16px;
 }
 
-.vault-spotlight-help-btn:hover,
-.vault-spotlight-help-btn.is-active {
+.vault-spotlight-modal button.vault-spotlight-help-btn:hover,
+.vault-spotlight-modal button.vault-spotlight-help-btn.is-active {
 	background: var(--background-modifier-hover);
 	color: var(--text-normal);
 }
 
-.vault-spotlight-help-btn:focus-visible {
+.vault-spotlight-modal button.vault-spotlight-help-btn:focus-visible {
 	outline: 2px solid var(--interactive-accent);
 	outline-offset: 2px;
 }
@@ -260,7 +319,7 @@
 	color: var(--text-normal);
 }
 
-.vault-spotlight-help-close {
+.vault-spotlight-modal button.vault-spotlight-help-close {
 	display: flex;
 	align-items: center;
 	justify-content: center;
@@ -275,12 +334,12 @@
 	box-shadow: none;
 }
 
-.vault-spotlight-help-close:hover {
+.vault-spotlight-modal button.vault-spotlight-help-close:hover {
 	background: var(--background-modifier-hover);
 	color: var(--text-normal);
 }
 
-.vault-spotlight-help-close:focus-visible {
+.vault-spotlight-modal button.vault-spotlight-help-close:focus-visible {
 	outline: 2px solid var(--interactive-accent);
 	outline-offset: 2px;
 }
@@ -297,6 +356,7 @@
 }
 
 .vault-spotlight-help-section-title {
+	grid-column: 1 / -1;
 	font-size: var(--vs-fz-badge);
 	font-weight: 700;
 	letter-spacing: 0.08em;
@@ -305,23 +365,33 @@
 	margin-bottom: var(--vs-sp-2);
 }
 
-.vault-spotlight-help-row {
-	display: flex;
+/* Each section is a two-column grid (keys | label) whose key column is as wide as
+   the section's widest combo, so labels line up however many keys a row has. The
+   row wrapper dissolves so its keys and label become the grid cells. */
+.vault-spotlight-help-section {
+	display: grid;
+	grid-template-columns: max-content minmax(0, 1fr);
+	column-gap: var(--vs-sp-5);
 	align-items: baseline;
-	gap: var(--vs-sp-4);
+	align-content: start;
+}
+
+.vault-spotlight-help-row {
+	display: contents;
+}
+
+.vault-spotlight-help-keys,
+.vault-spotlight-help-label {
 	padding: 3px 0;
 }
 
 .vault-spotlight-help-keys {
-	flex: 0 0 auto;
 	display: inline-flex;
 	align-items: center;
 	gap: 3px;
-	min-width: 78px;
 }
 
 .vault-spotlight-help-label {
-	flex: 1;
 	min-width: 0;
 	font-size: var(--vs-fz-meta);
 	line-height: 1.4;
@@ -361,56 +431,79 @@
 	display: flex;
 	align-items: center;
 	gap: var(--vs-sp-4);
-	padding: var(--vs-sp-4) var(--vs-sp-6);
-	border-radius: var(--vs-radius-md);
-	background: var(--background-secondary);
-	border: 1px solid var(--background-modifier-border);
-	transition: border-color 0.15s ease, box-shadow 0.15s ease;
-}
-
-.vault-spotlight-input-wrap:focus-within {
-	border-color: var(--interactive-accent);
-	box-shadow: 0 0 0 2px color-mix(in srgb, var(--interactive-accent) 22%, transparent);
+	padding: var(--vs-sp-1) 0;
+	background: transparent;
+	border: none;
+	border-radius: 0;
 }
 
 .vault-spotlight-search-icon {
 	display: flex;
 	align-items: center;
 	justify-content: center;
-	width: 18px;
-	height: 18px;
+	width: 20px;
+	height: 20px;
+	--icon-size: 20px;
 	color: var(--text-muted);
 	flex-shrink: 0;
 	transition: color 0.15s ease;
 }
 
-/* The leading glyph lifts to the accent when the field is focused, so the whole
-   input reads as one active control rather than a lit border around a dim icon. */
+/* The leading glyph lifts to the accent when the field is focused, so the
+   borderless field still reads as active. */
 .vault-spotlight-input-wrap:focus-within .vault-spotlight-search-icon {
 	color: var(--interactive-accent);
 }
 
-.vault-spotlight-input-wrap input {
+/* The field is a bare, borderless line like Obsidian's own quick switcher. Every
+   state is listed because Obsidian's `input[type=text]:focus` ring (box-shadow) and
+   hover/active backgrounds would otherwise outrank a plain reset and draw a grey
+   box inside the wrapper. */
+.vault-spotlight-modal .vault-spotlight-input-wrap input[type="text"],
+.vault-spotlight-modal .vault-spotlight-input-wrap input[type="text"]:hover,
+.vault-spotlight-modal .vault-spotlight-input-wrap input[type="text"]:focus,
+.vault-spotlight-modal .vault-spotlight-input-wrap input[type="text"]:focus-visible,
+.vault-spotlight-modal .vault-spotlight-input-wrap input[type="text"]:active {
 	flex: 1;
-	font-size: var(--vs-fz-input);
-	line-height: 1.4;
+	min-width: 0;
+	height: auto;
+	margin: 0;
+	padding: 0;
 	border: none;
+	outline: none;
 	background: transparent;
 	box-shadow: none;
-	padding: 0;
-	margin: 0;
-	min-width: 0;
+	font-size: var(--vs-fz-input);
+	line-height: 1.4;
 }
 
 .vault-spotlight-input-wrap input::placeholder {
 	color: var(--text-faint);
 }
 
+/* Shown only during onboarding (SpotlightModal.updateHint hides it afterwards). A
+   display:none grid child leaves no second row, so the header collapses to the
+   search row alone, with no leftover gap. */
+.vault-spotlight-hint.is-hidden {
+	display: none;
+}
+
 .vault-spotlight-hint {
-	margin-top: var(--vs-sp-4);
+	margin-top: var(--vs-sp-3);
 	font-size: var(--vs-fz-micro);
 	line-height: 1.5;
 	color: var(--text-muted);
+	/* One row, like the footer chips: hints that do not fit fade out at the right
+	   edge instead of wrapping and stranding the last one on its own line. */
+	white-space: nowrap;
+	overflow: hidden;
+	-webkit-mask-image: linear-gradient(to right, #000 calc(100% - 48px), transparent);
+	mask-image: linear-gradient(to right, #000 calc(100% - 48px), transparent);
+}
+
+/* A hint's keycap and label never separate across a line break. */
+.vault-spotlight-hint-item {
+	white-space: nowrap;
 }
 
 /* One keycap treatment everywhere: the header hints, the footer, and the help
@@ -445,11 +538,11 @@
 
 /* Slim, theme-aware scrollbars for the scrollable panes. Calm at rest, a touch
    stronger on hover — the refined finish premium launchers use in place of the
-   platform default. */
+   platform default. The ::-webkit-scrollbar rules below only render while the
+   standard `scrollbar-width` / `scrollbar-color` properties are unset (Chromium
+   121+ ignores them otherwise), so those two must not be declared here. */
 .vault-spotlight-results,
 .vault-spotlight-preview {
-	scrollbar-width: thin;
-	scrollbar-color: color-mix(in srgb, var(--text-faint) 45%, transparent) transparent;
 	/* Reserve the scrollbar gutter so rows don't shift sideways the moment the
 	   list becomes scrollable (e.g. the skeleton→results swap, or short→long). */
 	scrollbar-gutter: stable;
@@ -502,11 +595,11 @@
 	display: flex;
 	align-items: center;
 	gap: var(--vs-sp-5);
-	padding: 9px var(--vs-sp-5);
-	/* Inter-row gap on the spacing ramp, not the radius ramp: it used to borrow
-	   --vs-radius-xs, so retuning the selection-bar/mark corner radius would have
-	   silently changed row rhythm. The two token scales are now independent. */
-	margin-bottom: var(--vs-sp-1);
+	padding: 8px var(--vs-sp-5);
+	/* Inter-row gap is a fixed 2px, independent of the radius ramp, so retuning
+	   the selection-bar/mark corner radius never changes row rhythm. The skeleton
+	   mirrors both values. */
+	margin-bottom: 2px;
 	cursor: pointer;
 	border-radius: var(--vs-radius-md);
 	border: 1px solid transparent;
@@ -549,11 +642,11 @@
 }
 
 .vault-spotlight-item.is-checked {
-	background: color-mix(in srgb, var(--interactive-accent) 10%, var(--background-modifier-hover));
-	/* Softer than the selected row's own border so a checked-but-not-current row
-	   never reads as more "current" than the keyboard cursor. The check glyph, not a
-	   loud border, is what marks a row as checked. */
-	border-color: color-mix(in srgb, var(--interactive-accent) 45%, transparent);
+	/* Fainter than the selected row's fill and with no border, so a checked-but-not-
+	   current row never reads as more "current" than the keyboard cursor. The filled
+	   check box, not a loud fill or border, is what marks a row as checked. */
+	background: color-mix(in srgb, var(--interactive-accent) 5%, transparent);
+	border-color: transparent;
 }
 
 /* A row that is BOTH the keyboard cursor and checked keeps the selected fill +
@@ -617,11 +710,37 @@
 	color: var(--text-normal);
 }
 
+/* Title matches are scattered fuzzy characters, often inside one word, so they get
+   a text treatment (accent colour + weight) rather than a background, and no
+   padding that would push the letters of a word apart. */
 .vault-spotlight-item-title mark {
-	background: var(--vs-highlight-bg);
+	background: transparent;
+	color: var(--vs-accent-fg);
+	font-weight: var(--font-semibold, 600);
+	padding: 0;
+	border-radius: 0;
+}
+
+/* A command's hotkey, right-aligned in its row like Obsidian's own palette: the
+   footer keycap treatment, quieter (interface font, no shadow), never shrunk or
+   wrapped so a long title ellipsises instead. */
+.vault-spotlight-item-hotkey {
+	margin-left: auto;
+	flex-shrink: 0;
+	white-space: nowrap;
+	padding: 0 6px;
+	border: 1px solid var(--background-modifier-border);
+	border-radius: var(--vs-radius-sm);
+	font-family: var(--font-interface);
+	font-size: var(--vs-fz-badge);
+	font-variant-numeric: tabular-nums;
+	line-height: 1.6;
+	color: var(--text-muted);
+}
+
+/* On the accent-tinted selected row the muted grey loses contrast; use body text. */
+.vault-spotlight-item.is-selected .vault-spotlight-item-hotkey {
 	color: var(--text-normal);
-	border-radius: var(--vs-radius-xs);
-	padding: 0 2px;
 }
 
 /* Badge system — accent is a signal, not decoration. The default chip is
@@ -689,7 +808,7 @@
 	color: var(--color-yellow);
 }
 
-.vault-spotlight-star-btn {
+.vault-spotlight-modal button.vault-spotlight-star-btn {
 	display: flex;
 	align-items: center;
 	justify-content: center;
@@ -710,43 +829,25 @@
 	transition: color 0.12s ease, background 0.12s ease, opacity 0.12s ease;
 }
 
-.vault-spotlight-item:hover .vault-spotlight-star-btn,
-.vault-spotlight-item.is-selected .vault-spotlight-star-btn,
-.vault-spotlight-item.is-starred .vault-spotlight-star-btn {
+.vault-spotlight-modal .vault-spotlight-item:hover button.vault-spotlight-star-btn,
+.vault-spotlight-modal .vault-spotlight-item.is-selected button.vault-spotlight-star-btn,
+.vault-spotlight-modal .vault-spotlight-item.is-starred button.vault-spotlight-star-btn {
 	opacity: 1;
 }
 
-.vault-spotlight-star-btn:hover {
+.vault-spotlight-modal button.vault-spotlight-star-btn:hover {
 	color: var(--color-yellow);
 	background: color-mix(in srgb, var(--color-yellow) 12%, transparent);
 }
 
-.vault-spotlight-star-btn:focus-visible {
+.vault-spotlight-modal button.vault-spotlight-star-btn:focus-visible {
 	opacity: 1;
 	outline: 2px solid var(--interactive-accent);
 	outline-offset: 2px;
 }
 
-.vault-spotlight-item.is-starred .vault-spotlight-star-btn {
+.vault-spotlight-modal .vault-spotlight-item.is-starred button.vault-spotlight-star-btn {
 	color: var(--color-yellow);
-}
-
-.vault-spotlight-starred-row {
-	display: flex;
-	align-items: center;
-	justify-content: space-between;
-	gap: 12px;
-	padding: 6px 0;
-	/* Settings tab is outside the modal, so the --vs-fz-* ramp isn't in scope; base
-	   these on the UI font directly (matching the ramp's intent) so they apply and
-	   scale with the interface font. */
-	font-size: var(--font-ui-small, 13px);
-	color: var(--text-muted);
-	border-bottom: 1px solid var(--background-modifier-border);
-}
-
-.vault-spotlight-starred-row button {
-	font-size: var(--font-ui-smaller, 12px);
 }
 
 .vault-spotlight-setting-locked {
@@ -772,13 +873,19 @@
 	overflow: hidden;
 }
 
-/* The matched term inside a content snippet — same highlight token the title and
-   preview use, so a hit reads identically wherever it appears. */
-.vault-spotlight-item-snippet mark {
+/* Matched terms in running text (content snippets and the preview pane) are whole
+   words, so they keep a soft background. The padding gives the wash some breathing
+   room and the equal negative margin cancels it, so the words do not shift;
+   box-decoration-break keeps the rounded ends when a hit wraps across lines. */
+.vault-spotlight-item-snippet mark,
+.vault-spotlight-preview-hit {
 	background: var(--vs-highlight-bg);
 	color: var(--text-normal);
 	border-radius: var(--vs-radius-xs);
 	padding: 0 2px;
+	margin: 0 -2px;
+	-webkit-box-decoration-break: clone;
+	box-decoration-break: clone;
 }
 
 .vault-spotlight-check {
@@ -798,6 +905,31 @@
 	background: var(--interactive-accent);
 	border-color: var(--interactive-accent);
 	color: var(--text-on-accent);
+}
+
+/* With a real pointer the check box takes the row icon's place only when it is
+   useful: the row is hovered, the row is checked, or any row in the list is
+   checked (so a batch selection stays easy to extend). Touch devices have no
+   hover, so the box stays always visible there — it is their only way to check a
+   row. The 6px side margins give the 18px box the icon tile's 30px footprint, so
+   nothing shifts when they swap. */
+@media (hover: hover) {
+	.vault-spotlight-check {
+		display: none;
+		margin: 0 6px;
+	}
+
+	.vault-spotlight-item:hover .vault-spotlight-check,
+	.vault-spotlight-item.is-checked .vault-spotlight-check,
+	.vault-spotlight-results:has(.vault-spotlight-item.is-checked) .vault-spotlight-check {
+		display: flex;
+	}
+
+	.vault-spotlight-item:hover .vault-spotlight-check + .vault-spotlight-item-icon-wrap,
+	.vault-spotlight-item.is-checked .vault-spotlight-check + .vault-spotlight-item-icon-wrap,
+	.vault-spotlight-results:has(.vault-spotlight-item.is-checked) .vault-spotlight-check + .vault-spotlight-item-icon-wrap {
+		display: none;
+	}
 }
 
 /* Empty & loading */
@@ -852,8 +984,8 @@
 	display: flex;
 	align-items: center;
 	gap: 12px;
-	padding: 9px 12px;
-	margin-bottom: 3px;
+	padding: 8px var(--vs-sp-5);
+	margin-bottom: 2px;
 }
 
 .vault-spotlight-skeleton-icon {
@@ -906,7 +1038,7 @@
 	align-items: center;
 	justify-content: space-between;
 	gap: var(--vs-sp-7);
-	padding: var(--vs-sp-5) var(--vs-sp-7);
+	padding: var(--vs-sp-3) var(--vs-sp-7);
 	border-top: 1px solid var(--background-modifier-border);
 	background: var(--background-secondary);
 	font-size: var(--vs-fz-micro);
@@ -914,23 +1046,34 @@
 	flex-shrink: 0;
 }
 
+/* The chip row is always one line so the footer (and therefore the list above it)
+   never changes height as the selection moves between row kinds. */
 .vault-spotlight-shortcuts {
+	flex: 1;
+	min-width: 0;
 	display: flex;
-	flex-wrap: wrap;
+	flex-wrap: nowrap;
 	align-items: center;
-	gap: 6px 10px;
+	gap: var(--vs-sp-5);
+	overflow: hidden;
+	/* Chips that do not fit fade out at the edge instead of wrapping. */
+	-webkit-mask-image: linear-gradient(to right, #000 calc(100% - 28px), transparent);
+	mask-image: linear-gradient(to right, #000 calc(100% - 28px), transparent);
 }
 
 .vault-spotlight-shortcut {
 	display: inline-flex;
 	align-items: center;
 	gap: 5px;
+	flex-shrink: 0;
+	white-space: nowrap;
 }
 
 .vault-spotlight-status {
 	font-size: var(--vs-fz-micro);
 	color: var(--text-muted);
 	white-space: nowrap;
+	flex-shrink: 0;
 }
 
 /* "Show keyboard hints" off (issue #13): drop the header trigger hints and the
@@ -951,7 +1094,7 @@
 	align-items: center;
 	justify-content: space-between;
 	gap: 12px;
-	padding: 12px 16px;
+	padding: var(--vs-sp-3) var(--vs-sp-7);
 	background: linear-gradient(
 		90deg,
 		color-mix(in srgb, var(--interactive-accent) 14%, var(--background-secondary)),
@@ -1014,40 +1157,17 @@
 	outline-offset: 2px;
 }
 
-/* Settings */
-.vault-spotlight-license-status {
-	margin: 8px 0 16px;
-	padding: 12px 14px;
-	border-radius: var(--vs-radius-md);
-	background: var(--background-secondary);
-	border: 1px solid var(--background-modifier-border);
-}
-
-.vault-spotlight-license-status.is-pro {
-	border-color: color-mix(in srgb, var(--interactive-accent) 40%, var(--background-modifier-border));
-	background: color-mix(in srgb, var(--interactive-accent) 6%, var(--background-secondary));
-}
-
-.vault-spotlight-license-status p {
-	margin: 0;
-	line-height: 1.5;
-}
-
 /* Reusable PRO pill for the settings tab — same visual language as the
    modal's mode badge, so gating reads as one system. */
 .vault-spotlight-pro-pill {
-	/* Settings tab lives outside the modal, so the --vs-fz-* ramp isn't in scope;
-	   base it on the UI font directly so it scales with the interface font too. */
-	font-size: calc(var(--font-ui-smaller, 12px) * 0.75);
+	font-size: var(--vs-fz-nano);
 	font-weight: 700;
 	letter-spacing: 0.08em;
 	text-transform: uppercase;
 	padding: 2px 6px;
 	border-radius: 999px;
 	background: color-mix(in srgb, var(--interactive-accent) 18%, transparent);
-	/* Settings tab is outside .vault-spotlight-modal, so the --vs-accent-fg token
-	   isn't in scope; inline the same accent→text mix for legibility on pale accents. */
-	color: color-mix(in srgb, var(--interactive-accent) 62%, var(--text-normal));
+	color: var(--vs-accent-fg);
 	margin-left: 8px;
 	vertical-align: middle;
 }
@@ -1056,7 +1176,7 @@
 	color: var(--interactive-accent);
 	cursor: pointer;
 	text-decoration: none;
-	font-weight: 600;
+	font-weight: inherit;
 }
 
 .vault-spotlight-upgrade-inline:hover {
@@ -1137,7 +1257,7 @@
 }
 
 /* Icon-only copy trigger; reveals a menu (contents / link / path). */
-.vault-spotlight-preview-copy {
+.vault-spotlight-modal button.vault-spotlight-preview-copy {
 	flex: none;
 	display: inline-flex;
 	align-items: center;
@@ -1153,14 +1273,14 @@
 	box-shadow: none;
 }
 
-.vault-spotlight-preview-copy:hover {
+.vault-spotlight-modal button.vault-spotlight-preview-copy:hover {
 	background: var(--background-modifier-hover);
 	color: var(--text-normal);
 }
 
 /* A real interactive control, so it needs a keyboard focus ring — not only a hover
    state — for keyboard and high-contrast users reaching it via Tab. */
-.vault-spotlight-preview-copy:focus-visible {
+.vault-spotlight-modal button.vault-spotlight-preview-copy:focus-visible {
 	outline: 2px solid var(--interactive-accent);
 	outline-offset: 2px;
 	color: var(--text-normal);
@@ -1191,11 +1311,9 @@
 	height: auto;
 }
 
+/* Background, padding and colour come from the shared running-text mark rule
+   above; this only keeps a scrolled-to hit clear of the pane edge. */
 .vault-spotlight-preview-hit {
-	background: var(--vs-highlight-bg);
-	color: var(--text-normal);
-	border-radius: var(--vs-radius-xs);
-	padding: 0 1px;
 	scroll-margin: 24px;
 }
 
@@ -1227,12 +1345,11 @@ input.vault-spotlight-prefix-input {
 }
 
 /* Snippet management rows in settings */
-.vault-spotlight-snippet-row {
-	display: flex;
+.vault-spotlight-snippet-row .setting-item-control {
+	flex: 1;
 	align-items: flex-start;
-	gap: 8px;
-	padding: 8px 0;
-	border-bottom: 1px solid var(--background-modifier-border);
+	justify-content: flex-start;
+	gap: var(--vs-sp-3);
 }
 
 .vault-spotlight-snippet-name {
@@ -1247,12 +1364,25 @@ input.vault-spotlight-prefix-input {
 	resize: vertical;
 }
 
-.vault-spotlight-hint-text {
-	/* Settings-tab element (outside the modal scope); use the UI font directly. */
-	font-size: var(--font-ui-small, 13px);
-	color: var(--text-muted);
-	line-height: 1.5;
-	margin: 4px 0 12px;
+/* Description-only rows (section intros, empty states) have no control. */
+.vault-spotlight-setting-note .setting-item-control {
+	display: none;
+}
+
+/* A name-only row has an empty description element; hide it so it doesn't
+   reserve space above the row's control. */
+.vault-spotlight-settings .setting-item-description:empty {
+	display: none;
+}
+
+/* A row with a name and no description: centre the name on its control. */
+.vault-spotlight-settings .setting-item:has(> .setting-item-info > .setting-item-description:empty):not(.vault-spotlight-snippet-row) {
+	align-items: center;
+}
+
+/* Reason shown when a pasted license key is rejected. */
+.vault-spotlight-license-error {
+	color: var(--text-error);
 }
 
 /* Respect reduced-motion: no perpetual shimmer, no interaction transitions. */
@@ -1275,7 +1405,6 @@ input.vault-spotlight-prefix-input {
 
 	.vault-spotlight-item,
 	.vault-spotlight-item::before,
-	.vault-spotlight-input-wrap,
 	.vault-spotlight-search-icon,
 	.vault-spotlight-star-btn,
 	.vault-spotlight-check,
@@ -1301,7 +1430,7 @@ input.vault-spotlight-prefix-input {
 		outline: 2px solid Highlight;
 	}
 
-	.vault-spotlight-star-btn:focus-visible,
+	.vault-spotlight-modal button.vault-spotlight-star-btn:focus-visible,
 	.vault-spotlight-pro-btn:focus-visible {
 		outline: 2px solid Highlight;
 	}

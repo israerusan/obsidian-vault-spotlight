@@ -67,6 +67,16 @@ export function reconcileEscapeChar(escapeChar, modePrefixes) {
 }
 
 /**
+ * The trigger map and escape character that result from ONE field holding
+ * `value`, computed from the state the edit started from, so a collision that
+ * only exists halfway through typing leaves no trace once it is gone.
+ */
+export function applyPrefixEdit(basePrefixes, baseEscape, key, value) {
+	const prefixes = normalizeModePrefixes({ ...basePrefixes, [key]: value });
+	return { prefixes, escapeChar: reconcileEscapeChar(baseEscape, prefixes) };
+}
+
+/**
  * Detect the search mode a raw query selects via its leading prefix.
  * Returns { mode, body, escaped }:
  * - escaped: query started with the escape char → treat the rest literally in files mode

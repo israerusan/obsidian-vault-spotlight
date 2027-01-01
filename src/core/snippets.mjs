@@ -70,6 +70,10 @@ export function expandSnippet(body, ctx = {}) {
 		clipboard: ctx.clipboard ?? "",
 		selection: ctx.selection ?? "",
 	};
+	// Editors count a line break as one character, so CRLF / lone CR in a
+	// substituted value (clipboard, selection) become "\n" — otherwise the caret
+	// offset computed for {{cursor}} would not match the text once inserted.
+	for (const key of Object.keys(values)) values[key] = String(values[key]).replace(/\r\n?/g, "\n");
 	const substitute = (segment) =>
 		String(segment).replace(/\{\{(date|time|clipboard|selection)\}\}/g, (_, key) => values[key]);
 

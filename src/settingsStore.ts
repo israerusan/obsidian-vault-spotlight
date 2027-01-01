@@ -22,8 +22,11 @@ export interface SettingsIO {
 }
 
 export type LoadOutcome =
-	/** The file parsed (or does not exist yet: `data` is null). */
-	| { kind: "ok"; data: unknown }
+	/**
+	 * The file parsed (or does not exist yet: `data` is null and `text` absent).
+	 * `text` is the exact string that parsed.
+	 */
+	| { kind: "ok"; data: unknown; text?: string }
 	/** It did not parse; the bytes were copied to `backupPath` first. */
 	| { kind: "recovered"; backupPath: string; error: unknown }
 	/**
@@ -32,43 +35,92 @@ export type LoadOutcome =
 	 */
 	| { kind: "unreadable"; error: unknown };
 
-/** `dir` is the plugin folder (`manifest.dir`); `now` names the backup. */
-export async function loadSettingsFile(io: SettingsIO, dir: string, now: number): Promise<LoadOutcome> {
+/**
+ * `dir` is the plugin folder (`manifest.dir`); `now` names the backup.
+ *
+ * `retry` is for a file that may be mid-write or briefly locked (a plugin reload
+ * right after a save, a sync client or antivirus holding it): a first read or
+ * parse failure waits, reads once more and only then counts as unreadable or
+ * corrupt. Without it the first failure is final.
+ */
+export async function loadSettingsFile(
+	io: SettingsIO,
+	dir: string,
+	now: number,
+	retry?: { wait(ms: number): Promise<void>; delayMs?: number },
+): Promise<LoadOutcome> {
 	const path = `${dir}/data.json`;
 	let text: string;
 	try {
 		if (!(await io.exists(path))) return { kind: "ok", data: null };
-		text = await io.read(path);
 	} catch (error) {
 		return { kind: "unreadable", error };
 	}
 	try {
-		return { kind: "ok", data: JSON.parse(text) as unknown };
-	} catch (error) {
-		const backupPath = `${dir}/data.unreadable-${now}.json`;
+		text = await io.read(path);
+	} catch (firstReadError) {
+		if (!retry) return { kind: "unreadable", error: firstReadError };
 		try {
-			await io.write(backupPath, text);
-		} catch {
-			return { kind: "unreadable", error };
+			await retry.wait(retry.delayMs ?? 250);
+			text = await io.read(path);
+		} catch (secondReadError) {
+			return { kind: "unreadable", error: secondReadError };
 		}
-		return { kind: "recovered", backupPath, error };
 	}
+	let error: unknown;
+	try {
+		return { kind: "ok", data: JSON.parse(text) as unknown, text };
+	} catch (parseError) {
+		error = parseError;
+	}
+	if (retry) {
+		try {
+			await retry.wait(retry.delayMs ?? 250);
+			text = await io.read(path);
+		} catch (readError) {
+			return { kind: "unreadable", error: readError };
+		}
+		try {
+			return { kind: "ok", data: JSON.parse(text) as unknown, text };
+		} catch (parseError) {
+			error = parseError;
+		}
+	}
+	const backupPath = `${dir}/data.unreadable-${now}.json`;
+	try {
+		await io.write(backupPath, text);
+	} catch {
+		return { kind: "unreadable", error };
+	}
+	return { kind: "recovered", backupPath, error };
 }
 
 /**
  * Serializes writes to one file. Each write runs after the previous one
  * settles and serializes its state AT ITS TURN (`snapshot` is called then, not
  * when the write was requested), so a slow earlier write can never land last
- * with an older copy. A failed write rejects to its own caller only: it does
- * not stop the writes queued behind it.
+ * with an older copy. At most one write is in flight and one is queued: callers
+ * arriving while a write is queued share it. A failed write rejects to every
+ * caller that shared it and does not stop the writes queued behind it. Sharing
+ * is only correct because every caller snapshots the same live state (the
+ * plugin has one call site).
  */
 export class SerialWriter {
 	private tail: Promise<void> = Promise.resolve();
+	/** The write that is queued but has not started. Callers arriving before it
+	 * starts share it: it serializes the state at its turn, so it already
+	 * includes their change. */
+	private queued: Promise<void> | null = null;
 
 	constructor(private readonly writeFn: (data: string) => Promise<void>) {}
 
 	write(snapshot: () => string): Promise<void> {
-		const next = this.tail.then(() => this.writeFn(snapshot()));
+		if (this.queued) return this.queued;
+		const next = this.tail.then(() => {
+			this.queued = null;
+			return this.writeFn(snapshot());
+		});
+		this.queued = next;
 		this.tail = next.catch(() => undefined);
 		return next;
 	}

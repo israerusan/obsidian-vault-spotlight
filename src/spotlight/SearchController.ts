@@ -15,6 +15,8 @@ import { findBacklinks, findOutlinks } from "../core/linkGraph.mjs";
 import { evaluateExpression, parseCurrencyRates, userCurrencyCodes } from "../core/calculator.mjs";
 import { parseNaturalDate } from "../core/naturalDates.mjs";
 import { describeCaptureTarget } from "../core/modalCopy.mjs";
+import { captureNotePath } from "../core/capture.mjs";
+import { parseContentQuery } from "../core/advancedQuery.mjs";
 import { isProOnlyMode } from "../core/featureGates.mjs";
 import { homeActionDescriptors } from "../core/homeActions.mjs";
 import {
@@ -521,7 +523,23 @@ export class SearchController {
 				// Free — it's the top-of-funnel "wait, it does that?" moment.
 				if (!isEmptyQuery) {
 					const smartItems = this.computeSmartItems(body);
-					if (smartItems.length > 0) this.items = [...smartItems, ...this.items];
+					if (smartItems.length > 0) {
+						// A note named exactly like the query (a note called "2024-07" or
+						// "Today") keeps the first row, so Enter opens it instead of
+						// copying a calculation or creating a daily note.
+						const wanted = body.trim().toLowerCase();
+						const exactAt = this.items.findIndex(
+							(it) =>
+								it.kind === "file" &&
+								(it.file.basename.toLowerCase() === wanted || it.file.name.toLowerCase() === wanted)
+						);
+						if (exactAt === -1) {
+							this.items = [...smartItems, ...this.items];
+						} else {
+							const rest = this.items.filter((_, i) => i !== exactAt);
+							this.items = [this.items[exactAt], ...smartItems, ...rest];
+						}
+					}
 				}
 
 				// Offer to create a note whenever a search carrying real text finds
@@ -687,7 +705,7 @@ export class SearchController {
 		// Dates are checked BEFORE the calculator so an ISO date like 2026-07-24
 		// resolves to a daily-note jump instead of being evaluated as 2026-7-24.
 		if (this.plugin.settings.enableDateJump) {
-			const date = parseNaturalDate(text);
+			const date = parseNaturalDate(text, { weekStartsOn: this.localeFirstDayOfWeek() });
 			if (date) {
 				const { path, exists } = this.host.capture.resolveDatePath(date.date);
 				return [{ kind: "datejump", date: date.date, label: date.label, path, exists }];
@@ -714,6 +732,14 @@ export class SearchController {
 		return [];
 	}
 
+	/** The locale's first day of the week (0 = Sunday), or undefined when moment can't say. */
+	private localeFirstDayOfWeek(): number | undefined {
+		const data = (
+			moment as unknown as { localeData?: () => { firstDayOfWeek?: () => number } | undefined }
+		).localeData?.();
+		return data?.firstDayOfWeek?.();
+	}
+
 	private captureItems(body: string): ResultItem[] {
 		const text = body.trim();
 		const dailyName = formatMoment().format(this.host.capture.dailyNoteConfig().format);
@@ -733,7 +759,8 @@ export class SearchController {
 				}),
 			},
 		];
-		const inbox = this.plugin.settings.captureInboxPath.trim();
+		// The label shows the path the capture really writes to (".md" added).
+		const inbox = captureNotePath(this.plugin.settings.captureInboxPath);
 		if (this.plugin.settings.isPro && inbox) {
 			items.push({
 				kind: "capture",
@@ -815,8 +842,10 @@ export class SearchController {
 		if (item.kind === "heading") return [item.heading];
 		if (item.kind === "symbol" && item.symbolType === "heading") return [item.text];
 		if (item.kind === "content") {
+			// The same tokens the content search matches on, so an OR keyword or a
+			// quote mark is never highlighted as text; a quoted phrase stays whole.
 			const { body } = this.host.resolveQuery(this.host.inputValue());
-			return body.split(/\s+/).filter(Boolean);
+			return parseContentQuery(body).tokens;
 		}
 		return [];
 	}

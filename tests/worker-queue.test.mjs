@@ -110,5 +110,41 @@ const tick = () => new Promise((r) => setTimeout(r, 0));
 	assert.equal(scans.length, 1, "the waiting search was not started on the dead worker");
 }
 
+// A worker error with nothing pending is remembered: the next search fails at
+// once instead of posting to a dead worker and arming a timeout.
+for (const handler of ["onerror", "onmessageerror"]) {
+	scans.length = 0;
+	const idx = WorkerIndex.create(app);
+	const realSetTimeout = globalThis.window.setTimeout;
+	let timersArmed = 0;
+	globalThis.window.setTimeout = (...args) => {
+		timersArmed++;
+		return realSetTimeout(...args);
+	};
+	try {
+		idx.worker[handler]({});
+		const outcome = await Promise.race([
+			idx.search([["a"]], 10, []).then(
+				() => "resolved",
+				(err) => err.message
+			),
+			new Promise((r) => setTimeout(() => r("still waiting"), 200)),
+		]);
+		assert.equal(outcome, "content index worker failed", `${handler} with nothing pending: the next search rejects immediately`);
+		assert.equal(timersArmed, 0, `${handler}: no scan timeout was armed`);
+		assert.equal(scans.length, 0, `${handler}: nothing was posted to the dead worker`);
+	} finally {
+		globalThis.window.setTimeout = realSetTimeout;
+		idx.dispose();
+	}
+}
+
+// After dispose() a search also fails at once.
+{
+	const idx = WorkerIndex.create(app);
+	idx.dispose();
+	await assert.rejects(idx.search([["a"]], 10, []), /worker failed/, "search on a disposed index rejects");
+}
+
 uninstallWindow();
 console.log("worker queue tests passed");

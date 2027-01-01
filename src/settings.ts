@@ -2,13 +2,13 @@ import { App, Notice, Platform, PluginSettingTab, Setting } from "obsidian";
 import type VaultSpotlightPlugin from "./main";
 import { DEFAULT_RANKING_SETTINGS } from "./core/ranking.mjs";
 import { FREE_WORKFLOW_LIMIT, STARTER_WORKFLOWS } from "./core/workflowPresets.mjs";
-import { normalizeSavedWorkflows, type SavedWorkflow } from "./core/savedWorkflows.mjs";
+import { MAX_SAVED_WORKFLOWS, mergeStarterWorkflows, type SavedWorkflow } from "./core/savedWorkflows.mjs";
 import { createSnippet, MAX_SNIPPETS } from "./core/snippets.mjs";
 import {
+	applyPrefixEdit,
 	DEFAULT_ESCAPE_CHAR,
 	DEFAULT_MODE_PREFIXES,
 	normalizeEscapeChar,
-	normalizeModePrefixes,
 	reconcileEscapeChar,
 } from "./core/modeTriggers.mjs";
 import { getModifierLabel } from "./core/modalCopy.mjs";
@@ -210,15 +210,109 @@ export const DEFAULT_SETTINGS: VaultSpotlightSettings = {
 
 export const MAX_RECENT_COMMANDS = 25;
 
+const PREFIX_ROWS: Array<{ key: keyof ModePrefixes; name: string; desc: string }> = [
+	{ key: "content", name: "Content search trigger", desc: "Search inside note bodies." },
+	{ key: "commands", name: "Command trigger", desc: "Search and run commands." },
+	{ key: "headings", name: "Headings trigger", desc: "Jump to headings across the vault." },
+	{ key: "symbols", name: "Symbols trigger", desc: "Outline of the active note: headings, links, tags, blocks." },
+	{ key: "links", name: "Links trigger", desc: "Backlinks and outlinks." },
+	{ key: "editors", name: "Open editors trigger", desc: "Jump between open tabs and panes." },
+	{ key: "folders", name: "Folders trigger", desc: "Find a folder and browse its files." },
+	{ key: "capture", name: "Quick capture trigger", desc: "Append a note to your daily note or inbox without opening it." },
+	{ key: "snippets", name: "Snippets trigger", desc: "Insert reusable text snippets at the cursor." },
+];
+
 export class VaultSpotlightSettingTab extends PluginSettingTab {
 	plugin: VaultSpotlightPlugin;
 	// Reference to the live escape-char field so a forced reconcile can update it
 	// in place rather than rebuilding the whole tab (which drops focus mid-type).
 	private escapeInput: HTMLInputElement | null = null;
 
+	// Every trigger field, so a blur can resync all of them: one edit can move
+	// another trigger (or the escape character) and its field must show that.
+	private prefixInputs = new Map<keyof ModePrefixes, HTMLInputElement>();
+	// The license status row, updated in place while a key is being typed.
+	private licenseStatus: Setting | null = null;
+
 	constructor(app: App, plugin: VaultSpotlightPlugin) {
 		super(app, plugin);
 		this.plugin = plugin;
+	}
+
+	/**
+	 * Obsidian calls this after onExternalSettingsChange whenever data.json is
+	 * newer than its record of the plugin's last saveData. The plugin writes
+	 * through the adapter (saveData hides failures), so that is after every save
+	 * of ours, and the default implementation rebuilt the tab under the user's
+	 * cursor. The plugin redraws the tab itself when it really adopts an outside
+	 * change (see adoptExternalSettings).
+	 */
+	update(): void {
+		// Intentionally empty; see above.
+	}
+
+	/**
+	 * After a trigger field loses focus, make every trigger field and the escape
+	 * field show the value that is actually stored, and say once what moved. The
+	 * edited field keeps its own wording when it is the only one that changed.
+	 */
+	private resyncTriggerFields(editedKey: keyof ModePrefixes, editedName: string): void {
+		const moved: Array<{ key: keyof ModePrefixes | "escape"; name: string; value: string }> = [];
+		for (const [key, input] of this.prefixInputs) {
+			const effective = this.plugin.settings.modePrefixes[key];
+			if (input.value === effective) continue;
+			input.value = effective;
+			moved.push({ key, name: key === editedKey ? editedName : this.triggerName(key), value: effective });
+		}
+		if (this.escapeInput && this.escapeInput.value !== this.plugin.settings.escapeChar) {
+			// An emptied field stores the default; that is not a clash, so refill it
+			// without announcing anything.
+			const wasEmpty = this.escapeInput.value === "";
+			this.escapeInput.value = this.plugin.settings.escapeChar;
+			if (!wasEmpty) moved.push({ key: "escape", name: "Escape character", value: this.plugin.settings.escapeChar });
+		}
+		if (moved.length === 0) return;
+		if (moved.length === 1 && moved[0].key === editedKey) {
+			new Notice(`Vault Spotlight: "${editedName}" set to "${moved[0].value}" so it doesn't clash with another trigger.`);
+			return;
+		}
+		const parts = moved.map((m) => `"${m.name}" is now "${m.value}"`);
+		new Notice(`Vault Spotlight: ${parts.join(", ")} so it doesn't clash with another trigger.`);
+	}
+
+	/**
+	 * Set the license status row's name, description and classes from the current
+	 * state: Pro, free with a rejected key (the verifier's reason), or plain free.
+	 * The "Get Pro" button is added once by display(); a Pro flip rebuilds the tab.
+	 */
+	private renderLicenseStatus(): void {
+		const status = this.licenseStatus;
+		if (!status) return;
+		const { isPro, licenseEmail } = this.plugin.settings;
+		const error = isPro ? "" : this.plugin.licenseError;
+		status.settingEl.toggleClass("is-pro", isPro);
+		status.descEl.toggleClass("vault-spotlight-license-error", error.length > 0);
+		if (isPro) {
+			status
+				.setName("Pro active")
+				.setDesc(
+					licenseEmail
+						? `Licensed to ${licenseEmail}. Thank you for supporting Vault Spotlight.`
+						: "Thank you for supporting Vault Spotlight."
+				);
+			this.markPro(status);
+		} else if (error) {
+			status
+				.setName("Key not accepted")
+				.setDesc(`${error} Check that you copied the whole key from your purchase email.`);
+		} else {
+			status.setName("Free plan").setDesc(`Upgrade to unlock ${PRO_UNLOCK_SUMMARY}.`);
+		}
+	}
+
+	/** The display name of a trigger row, as shown in the tab. */
+	private triggerName(key: keyof ModePrefixes): string {
+		return PREFIX_ROWS.find((row) => row.key === key)?.name ?? key;
 	}
 
 	/**
@@ -251,6 +345,14 @@ export class VaultSpotlightSettingTab extends PluginSettingTab {
 		this.markPro(heading);
 	}
 
+	/** A description-only row: section intros and empty states, styled like every
+	 * other row's description on whatever Obsidian version is running. */
+	private note(parent: HTMLElement, text: string): Setting {
+		const setting = new Setting(parent).setDesc(text);
+		setting.settingEl.addClass("vault-spotlight-setting-note");
+		return setting;
+	}
+
 	/** Inline "Upgrade to Pro" link appended to a locked row's description. */
 	private appendUpgrade(setting: Setting): void {
 		setting.descEl.appendText(" ");
@@ -266,6 +368,8 @@ export class VaultSpotlightSettingTab extends PluginSettingTab {
 		const { containerEl } = this;
 		const mod = getModifierLabel(Platform.isMacOS || Platform.isIosApp ? "mac" : "");
 		containerEl.empty();
+		containerEl.addClass("vault-spotlight-settings");
+		this.prefixInputs.clear();
 
 		new Setting(containerEl).setName("License").setHeading();
 
@@ -283,28 +387,28 @@ export class VaultSpotlightSettingTab extends PluginSettingTab {
 						// display()'s containerEl.empty() destroys the input mid-type.
 						// persistUnchanged: the key text changed, so it must be saved
 						// even when the Pro status didn't flip.
+						// When the status did not flip, only the status row is redrawn so
+						// a rejected key shows its reason while the user keeps typing.
 						void this.plugin.refreshLicense(true).then((changed) => {
 							if (changed) this.display();
+							else this.renderLicenseStatus();
 						});
 					})
 			);
 
-		const status = containerEl.createDiv({ cls: "vault-spotlight-license-status" });
-		if (this.plugin.settings.isPro) {
-			status.addClass("is-pro");
-			status.createEl("p", {
-				text: `Pro active${this.plugin.settings.licenseEmail ? ` (${this.plugin.settings.licenseEmail})` : ""}. Thank you for supporting Vault Spotlight.`,
-			});
-		} else {
-			status.createEl("p", {
-				text: `Free tier active. Upgrade to unlock ${PRO_UNLOCK_SUMMARY}.`,
-			});
-			createExternalLink(status, {
-				cls: "vault-spotlight-pro-btn",
-				text: "Get Vault Spotlight Pro",
-				url: this.plugin.settings.purchaseUrl,
-				fallback: DEFAULT_SETTINGS.purchaseUrl,
-			});
+		const status = new Setting(containerEl);
+		status.settingEl.addClass("vault-spotlight-license-status");
+		this.licenseStatus = status;
+		this.renderLicenseStatus();
+		if (!this.plugin.settings.isPro) {
+			status.addButton((button) =>
+				button
+					.setButtonText("Get Pro")
+					.setCta()
+					.onClick(() => {
+						window.open(safeHttpUrl(this.plugin.settings.purchaseUrl, DEFAULT_SETTINGS.purchaseUrl));
+					})
+			);
 		}
 
 		new Setting(containerEl).setName("Display").setHeading();
@@ -506,18 +610,7 @@ export class VaultSpotlightSettingTab extends PluginSettingTab {
 
 		// The "(Pro)" suffix is DERIVED from featureGates.isProOnlyMode, not typed
 		// per-row, so a future gating change can't leave a label lying.
-		const prefixLabels: Array<{ key: keyof ModePrefixes; name: string; desc: string }> = [
-			{ key: "content", name: "Content search trigger", desc: "Search inside note bodies." },
-			{ key: "commands", name: "Command trigger", desc: "Search and run commands." },
-			{ key: "headings", name: "Headings trigger", desc: "Jump to headings across the vault." },
-			{ key: "symbols", name: "Symbols trigger", desc: "Outline of the active note: headings, links, tags, blocks." },
-			{ key: "links", name: "Links trigger", desc: "Backlinks and outlinks." },
-			{ key: "editors", name: "Open editors trigger", desc: "Jump between open tabs and panes." },
-			{ key: "folders", name: "Folders trigger", desc: "Find a folder and browse its files." },
-			{ key: "capture", name: "Quick capture trigger", desc: "Append a note to your daily note or inbox without opening it." },
-			{ key: "snippets", name: "Snippets trigger", desc: "Insert reusable text snippets at the cursor." },
-		];
-		for (const { key, name, desc } of prefixLabels) {
+		for (const { key, name, desc } of PREFIX_ROWS) {
 			const proSuffix = isProOnlyMode(key) ? " (Pro)" : "";
 			new Setting(containerEl)
 				.setName(name)
@@ -525,29 +618,42 @@ export class VaultSpotlightSettingTab extends PluginSettingTab {
 				.addText((text) => {
 					text.inputEl.maxLength = 4;
 					text.inputEl.addClass("vault-spotlight-prefix-input");
+					this.prefixInputs.set(key, text.inputEl);
+					// Every edit is computed from the triggers and escape character as
+					// they were when the field gained focus. Building on the previous
+					// keystroke's result would let a collision that only exists halfway
+					// through typing (":" on the way to "::") displace another trigger
+					// for good.
+					let snapshot: { prefixes: ModePrefixes; escapeChar: string } | null = null;
+					const takeSnapshot = () => {
+						snapshot = {
+							prefixes: { ...this.plugin.settings.modePrefixes },
+							escapeChar: this.plugin.settings.escapeChar,
+						};
+					};
+					text.inputEl.addEventListener("focusin", takeSnapshot);
 					text.setValue(this.plugin.settings.modePrefixes[key]).onChange((value) => {
-						this.plugin.settings.modePrefixes = normalizeModePrefixes({
-							...this.plugin.settings.modePrefixes,
-							[key]: value,
-						});
-						// A newly-set prefix may now collide with the escape char,
-						// which is matched first and would make this mode unreachable.
-						this.reconcileEscapeChar(this.plugin.settings.escapeChar);
+						// Normally set by focusin; taken here if the change arrives without one.
+						if (!snapshot) takeSnapshot();
+						if (!snapshot) return;
+						// A newly-set prefix may also collide with the escape char, which
+						// is matched first and would make this mode unreachable, so the
+						// helper reconciles both.
+						const result = applyPrefixEdit(snapshot.prefixes, snapshot.escapeChar, key, value);
+						this.plugin.settings.modePrefixes = result.prefixes;
+						this.plugin.settings.escapeChar = result.escapeChar;
 						void this.plugin.saveSettings();
 					});
-					// Resync the field to the value that actually took effect — but only
+					// Resync the fields to the values that actually took effect, but only
 					// on blur, not per keystroke. normalizeModePrefixes rejects a prefix
 					// that collides with another trigger (folding it back to a default),
 					// yet the field kept showing what was typed, silently diverging from
 					// the stored value. A per-keystroke reset would instead make a
 					// multi-char prefix like ">>" unenterable (its first ">" transiently
-					// collides with content), so commit the reconcile on focusout.
+					// collides with content), so commit on focusout.
 					text.inputEl.addEventListener("focusout", () => {
-						const effective = this.plugin.settings.modePrefixes[key];
-						if (text.inputEl.value !== effective) {
-							text.inputEl.value = effective;
-							new Notice(`Vault Spotlight: "${name}" set to "${effective}" so it doesn't clash with another trigger.`);
-						}
+						snapshot = null;
+						this.resyncTriggerFields(key, name);
 					});
 				});
 		}
@@ -644,11 +750,35 @@ export class VaultSpotlightSettingTab extends PluginSettingTab {
 			}
 		);
 
-		new Setting(containerEl).setName("Quick capture").setHeading();
-		containerEl.createEl("p", {
-			cls: "vault-spotlight-hint-text",
-			text: "Type the capture trigger, jot a thought, and press Enter — it appends to today's daily note without opening it. Pro adds an inbox target, prepend, and a target heading.",
-		});
+		const aliasSetting = new Setting(containerEl)
+			.setName("Search aliases")
+			.setDesc("One alias per line, e.g. crm = in:Clients @type:client. Aliases expand before search.");
+		this.markPro(aliasSetting);
+		if (!this.plugin.settings.isPro) {
+			// Aliases are Pro-gated (expandAliases no-ops without Pro), so match the
+			// other Pro rows: a disabled lock + upgrade path, not an editable field
+			// whose contents are silently ignored on the free tier.
+			aliasSetting.settingEl.addClass("vault-spotlight-setting-locked");
+			aliasSetting.addExtraButton((btn) => btn.setIcon("lock").setDisabled(true).setTooltip("Pro feature"));
+			this.appendUpgrade(aliasSetting);
+		} else {
+			aliasSetting.addTextArea((area) => {
+				area.setPlaceholder("crm = in:Clients @type:client\nwaiting = #waiting");
+				area.setValue(this.plugin.settings.searchAliases);
+				area.inputEl.rows = 4;
+				area.onChange((value) => {
+					this.plugin.settings.searchAliases = value;
+					void this.plugin.saveSettings();
+				});
+			});
+		}
+
+		new Setting(containerEl)
+			.setName("Quick capture")
+			.setHeading()
+			.setDesc(
+				"Type the capture trigger, jot a thought, and press Enter — it appends to today's daily note without opening it. Pro adds an inbox target, prepend, and a target heading."
+			);
 
 		proSearch(
 			"Inbox note",
@@ -698,10 +828,10 @@ export class VaultSpotlightSettingTab extends PluginSettingTab {
 		this.proHeading("Snippets");
 		const snippetList = containerEl.createDiv();
 		if (!this.plugin.settings.isPro) {
-			snippetList.createEl("p", {
-				cls: "vault-spotlight-hint-text",
-				text: "Unlock Pro to insert reusable text snippets with {{date}}, {{time}}, {{clipboard}}, {{selection}}, and {{cursor}} placeholders.",
-			});
+			this.note(
+				snippetList,
+				"Unlock Pro to insert reusable text snippets with {{date}}, {{time}}, {{clipboard}}, {{selection}}, and {{cursor}} placeholders."
+			);
 		} else {
 			new Setting(snippetList)
 				.setName("Snippets")
@@ -718,10 +848,13 @@ export class VaultSpotlightSettingTab extends PluginSettingTab {
 					})
 				);
 			if (this.plugin.settings.snippets.length === 0) {
-				snippetList.createEl("p", { cls: "vault-spotlight-hint-text", text: "No snippets yet. Add one to insert boilerplate, callouts, or signatures from the launcher." });
+				this.note(snippetList, "No snippets yet. Add one to insert boilerplate, callouts, or signatures from the launcher.");
 			} else {
 				for (const snippet of this.plugin.settings.snippets) {
-					const row = snippetList.createDiv({ cls: "vault-spotlight-snippet-row" });
+					const setting = new Setting(snippetList);
+					setting.settingEl.addClass("vault-spotlight-snippet-row");
+					setting.infoEl.remove();
+					const row = setting.controlEl;
 					const nameInput = row.createEl("input", { type: "text", cls: "vault-spotlight-snippet-name" });
 					nameInput.value = snippet.name;
 					nameInput.placeholder = "Name";
@@ -744,7 +877,7 @@ export class VaultSpotlightSettingTab extends PluginSettingTab {
 						snippet.body = bodyInput.value;
 						void this.plugin.saveSettings();
 					});
-					const remove = row.createEl("button", { cls: "mod-warning", text: "Remove" });
+					const remove = row.createEl("button", { text: "Remove" });
 					remove.setAttribute("aria-label", `Remove snippet ${snippet.name}`);
 					remove.addEventListener("click", () => {
 						const removed = snippet;
@@ -769,43 +902,21 @@ export class VaultSpotlightSettingTab extends PluginSettingTab {
 		this.proHeading("Starred files");
 		const starredList = containerEl.createDiv();
 		if (!this.plugin.settings.isPro) {
-			starredList.createEl("p", { text: `Pin important files with ${mod}+D in the spotlight.` });
+			this.note(starredList, `Pin important files with ${mod}+D in the spotlight.`);
 		} else if (this.plugin.settings.starredPaths.length === 0) {
-			starredList.createEl("p", { text: `No starred files yet. Select a result and press ${mod}+D.` });
+			this.note(starredList, `No starred files yet. Select a result and press ${mod}+D.`);
 		} else {
 			for (const path of this.plugin.settings.starredPaths) {
-				const row = starredList.createDiv({ cls: "vault-spotlight-starred-row" });
-				row.createSpan({ text: path });
-				const btn = row.createEl("button", { text: "Remove" });
-				btn.setAttribute("aria-label", `Remove starred file ${path}`);
-				btn.addEventListener("click", () => {
-					this.plugin.settings.starredPaths = this.plugin.settings.starredPaths.filter((p) => p !== path);
-					void this.plugin.saveSettings().then(() => this.display());
-				});
+				new Setting(starredList)
+					.setName(path)
+					.addButton((b) => {
+						b.setButtonText("Remove").onClick(() => {
+							this.plugin.settings.starredPaths = this.plugin.settings.starredPaths.filter((p) => p !== path);
+							void this.plugin.saveSettings().then(() => this.display());
+						});
+						b.buttonEl.setAttribute("aria-label", `Remove starred file ${path}`);
+					});
 			}
-		}
-
-		const aliasSetting = new Setting(containerEl)
-			.setName("Search aliases")
-			.setDesc("One alias per line, e.g. crm = in:Clients @type:client. Aliases expand before search.");
-		this.markPro(aliasSetting);
-		if (!this.plugin.settings.isPro) {
-			// Aliases are Pro-gated (expandAliases no-ops without Pro), so match the
-			// other Pro rows: a disabled lock + upgrade path, not an editable field
-			// whose contents are silently ignored on the free tier.
-			aliasSetting.settingEl.addClass("vault-spotlight-setting-locked");
-			aliasSetting.addExtraButton((btn) => btn.setIcon("lock").setDisabled(true).setTooltip("Pro feature"));
-			this.appendUpgrade(aliasSetting);
-		} else {
-			aliasSetting.addTextArea((area) => {
-				area.setPlaceholder("crm = in:Clients @type:client\nwaiting = #waiting");
-				area.setValue(this.plugin.settings.searchAliases);
-				area.inputEl.rows = 4;
-				area.onChange((value) => {
-					this.plugin.settings.searchAliases = value;
-					void this.plugin.saveSettings();
-				});
-			});
 		}
 
 		// ONE saved-object list. Workflows, Search profiles, and Custom searches used
@@ -825,25 +936,31 @@ export class VaultSpotlightSettingTab extends PluginSettingTab {
 				.setDesc("Seed Browse with a few high-signal saved workflows.")
 				.addButton((button) =>
 					button.setButtonText("Load starters").onClick(() => {
-						// Match the old ensureStarterWorkflows semantics: only seed when the
-						// list is empty, so this never duplicates a user's own workflows.
-						if (this.plugin.settings.savedWorkflows.length === 0) {
-							this.plugin.settings.savedWorkflows = normalizeSavedWorkflows(STARTER_WORKFLOWS);
-						}
+						// Append the starters the list does not already hold, so a user's
+						// own workflows never block them and a second click adds nothing.
+						const { list, added } = mergeStarterWorkflows(this.plugin.settings.savedWorkflows, STARTER_WORKFLOWS);
+						this.plugin.settings.savedWorkflows = list;
+						new Notice(
+							added > 0
+								? `Vault Spotlight: added ${added} starter workflow${added === 1 ? "" : "s"}.`
+								: list.length >= MAX_SAVED_WORKFLOWS
+									? "Vault Spotlight: your workflow list is full, so no starters were added."
+									: "Vault Spotlight: the starter workflows are already in your list."
+						);
 						void this.plugin.saveSettings().then(() => this.display());
 					})
 				);
 		}
 		const saved = this.plugin.settings.savedWorkflows;
 		if (saved.length === 0) {
-			workflowList.createEl("p", {
-				text: isProUser
+			this.note(
+				workflowList,
+				isProUser
 					? `No saved workflows yet. Save one from Spotlight with ${mod}+S, or load the starters.`
-					: `No saved workflows yet. Save up to ${FREE_WORKFLOW_LIMIT} from Spotlight — press ${mod}+S on any search to keep it.`,
-			});
+					: `No saved workflows yet. Save up to ${FREE_WORKFLOW_LIMIT} from Spotlight — press ${mod}+S on any search to keep it.`
+			);
 		} else {
 			for (const workflow of saved) {
-				const row = workflowList.createDiv({ cls: "vault-spotlight-starred-row" });
 				// Advanced facets (scope / sticky / command) surface as inline tags so
 				// the one list still shows the depth folded in from profiles + custom
 				// searches, without three separate sections.
@@ -853,36 +970,38 @@ export class VaultSpotlightSettingTab extends PluginSettingTab {
 					workflow.sticky ? "sticky" : "",
 					workflow.exposeAsCommand ? "command" : "",
 				].filter(Boolean);
-				row.createSpan({
-					text: `${workflow.pinned ? "★ " : ""}${workflow.name}: ${workflow.mode}${workflow.query ? ` · ${workflow.query}` : ""}${tags.length ? ` · ${tags.join(" · ")}` : ""}`,
-				});
-				const pinBtn = row.createEl("button", { text: workflow.pinned ? "Unpin" : "Pin" });
-				pinBtn.setAttribute("aria-label", `${workflow.pinned ? "Unpin" : "Pin"} workflow ${workflow.name}`);
-				pinBtn.addEventListener("click", () => {
-					this.plugin.settings.savedWorkflows = this.plugin.settings.savedWorkflows.map((entry) =>
-						entry.id === workflow.id ? { ...entry, pinned: !entry.pinned } : entry
-					);
-					void this.plugin.saveSettings().then(() => this.display());
-				});
-				const remove = row.createEl("button", { text: workflow.starter ? "Hide" : "Remove" });
-				remove.setAttribute("aria-label", `${workflow.starter ? "Hide" : "Remove"} workflow ${workflow.name}`);
-				remove.addEventListener("click", () => {
-					const s = this.plugin.settings;
-					s.savedWorkflows = s.savedWorkflows.filter((entry) => entry.id !== workflow.id);
-					// Also drop the id from the legacy arrays kept for the migration
-					// read-through window. Otherwise resolveSavedWorkflows() unions a
-					// removed preset straight back into the launcher, and the next
-					// load re-registers a removed custom search's command.
-					const wasLegacySearch = s.customSearches.some((entry) => entry.id === workflow.id);
-					s.workflowPresets = s.workflowPresets.filter((entry) => entry.id !== workflow.id);
-					s.customSearches = s.customSearches.filter((entry) => entry.id !== workflow.id);
-					s.searchProfiles = s.searchProfiles.filter((entry) => entry.id !== workflow.id);
-					s.pinnedCustomSearchIds = s.pinnedCustomSearchIds.filter((id) => id !== workflow.id);
-					// A command-exposed workflow also unregisters its custom-search-<id>
-					// command so a removed row can't leave a live (bindable) command.
-					if (workflow.exposeAsCommand || wasLegacySearch) this.plugin.unregisterSavedWorkflowCommand(workflow.id);
-					void this.plugin.saveSettings().then(() => this.display());
-				});
+				new Setting(workflowList)
+					.setName(`${workflow.pinned ? "★ " : ""}${workflow.name}`)
+					.setDesc(`${workflow.mode}${workflow.query ? ` · ${workflow.query}` : ""}${tags.length ? ` · ${tags.join(" · ")}` : ""}`)
+					.addButton((button) => {
+						button.setButtonText(workflow.pinned ? "Unpin" : "Pin").onClick(() => {
+							this.plugin.settings.savedWorkflows = this.plugin.settings.savedWorkflows.map((entry) =>
+								entry.id === workflow.id ? { ...entry, pinned: !entry.pinned } : entry
+							);
+							void this.plugin.saveSettings().then(() => this.display());
+						});
+						button.buttonEl.setAttribute("aria-label", `${workflow.pinned ? "Unpin" : "Pin"} workflow ${workflow.name}`);
+					})
+					.addButton((button) => {
+						button.setButtonText(workflow.starter ? "Hide" : "Remove").onClick(() => {
+							const s = this.plugin.settings;
+							s.savedWorkflows = s.savedWorkflows.filter((entry) => entry.id !== workflow.id);
+							// Also drop the id from the legacy arrays kept for the migration
+							// read-through window. Otherwise resolveSavedWorkflows() unions a
+							// removed preset straight back into the launcher, and the next
+							// load re-registers a removed custom search's command.
+							const wasLegacySearch = s.customSearches.some((entry) => entry.id === workflow.id);
+							s.workflowPresets = s.workflowPresets.filter((entry) => entry.id !== workflow.id);
+							s.customSearches = s.customSearches.filter((entry) => entry.id !== workflow.id);
+							s.searchProfiles = s.searchProfiles.filter((entry) => entry.id !== workflow.id);
+							s.pinnedCustomSearchIds = s.pinnedCustomSearchIds.filter((id) => id !== workflow.id);
+							// A command-exposed workflow also unregisters its custom-search-<id>
+							// command so a removed row can't leave a live (bindable) command.
+							if (workflow.exposeAsCommand || wasLegacySearch) this.plugin.unregisterSavedWorkflowCommand(workflow.id);
+							void this.plugin.saveSettings().then(() => this.display());
+						});
+						button.buttonEl.setAttribute("aria-label", `${workflow.starter ? "Hide" : "Remove"} workflow ${workflow.name}`);
+					});
 			}
 		}
 		// Free-tier allowance + upgrade path once at least one workflow exists.

@@ -7,7 +7,11 @@ interface ChildProcessModule {
 		command: string,
 		args: string[],
 		options: Record<string, unknown>,
-		callback: (error: (Error & { code?: number | string; killed?: boolean }) | null, stdout: string) => void
+		callback: (
+			error: (Error & { code?: number | string; killed?: boolean }) | null,
+			stdout: string,
+			stderr?: string
+		) => void
 	) => { kill: () => boolean };
 }
 
@@ -59,6 +63,22 @@ function candidateCommands(configured: string): string[] {
 		"/usr/bin/rg"
 	);
 	return Array.from(new Set(candidates));
+}
+
+/**
+ * Whether an exit-code-2 run of rg failed only on paths it could not walk: every
+ * non-empty stderr line is a per-path traversal error (a dangling link or a
+ * link loop), not a bad pattern, bad flag or other failure of the run itself.
+ *
+ * With --follow, one such path makes rg exit 2 although stdout still holds every
+ * match from the paths it could read. Using that output is safe: the skipped
+ * paths are ones Obsidian cannot index either, so the index search would not
+ * find anything there. Falling back instead would pay a full rg scan and then the
+ * index search on every keystroke.
+ */
+export function isTraversalOnlyFailure(stderr: string): boolean {
+	const lines = stderr.split(/\r?\n/).filter((line) => line.trim() !== "");
+	return lines.length > 0 && lines.every((line) => line.includes("(os error ") || line.includes("File system loop found"));
 }
 
 /** Escape a word for ripgrep's (Rust) regex syntax: exactly its meta characters. */
@@ -119,7 +139,11 @@ export function groupPattern(words: string[]): string | null {
 		for (const segs of partial) shapes.set(segs.join("\u0000"), segs);
 		if (shapes.size > MAX_EXACT_ALTERNATIVES) return null;
 	}
-	return Array.from(shapes.values(), (segs) => segs.map(escapeRegex).join(".*")).join("|");
+	// "\u0130".toLowerCase() is "i" + U+0307, which rg's simple case folding never
+	// matches against "\u0130"; accept either spelling.
+	return Array.from(shapes.values(), (segs) =>
+		segs.map((seg) => escapeRegex(seg).replace(/i\u0307/g, "(?:i\u0307|\u0130)")).join(".*")
+	).join("|");
 }
 
 export class RipgrepSearcher {
@@ -236,7 +260,11 @@ export class RipgrepSearcher {
 			"--no-heading",
 			"--color",
 			"never",
-			"--no-follow",
+			// Obsidian follows symlinked/junction folders, so rg must too. Safe because
+			// lines rg emits for paths Obsidian does not know already fail path
+			// resolution and are dropped. A dangling link or a link loop makes rg exit
+			// 2 even though its matches are complete; see isTraversalOnlyFailure.
+			"--follow",
 			// Vaults are often git repos with a .gitignore; without this rg
 			// silently skips ignored notes that Obsidian itself still indexes,
 			// so Pro users would see FEWER results than the free fallback.
@@ -275,7 +303,9 @@ export class RipgrepSearcher {
 			// Markdown only. Canvas (single-line JSON) and Bases (YAML) are
 			// searched by their structure-aware searchers in ContentSearcher, not
 			// by rg line globs that would mangle their snippets.
-			"-g",
+			// --iglob: Obsidian lowercases extensions, so README.MD is a note. It stays
+			// before the excluding globs below (later globs win).
+			"--iglob",
 			"*.md",
 		];
 
@@ -297,6 +327,13 @@ export class RipgrepSearcher {
 		// the rg level. Search "." with cwd=vaultPath so rg emits vault-relative
 		// paths that map straight onto TFile.path (no absolute-prefix parsing).
 		for (const pattern of patterns) args.push("-e", pattern);
+		// Anchor mode is a fixed-string match, so spell the "İ" variant (see
+		// groupPattern) as an extra pattern.
+		if (!exact) {
+			for (const anchor of anchors) {
+				if (anchor.includes("i\u0307")) args.push("-e", anchor.replace(/i\u0307/g, "\u0130"));
+			}
+		}
 		args.push("--", ".");
 
 		// Per-group AND post-filter (a line matches if it satisfies ANY group). Run
@@ -327,7 +364,7 @@ export class RipgrepSearcher {
 						maxBuffer: 32 * 1024 * 1024,
 						windowsHide: true,
 					},
-					(error, stdout) => {
+					(error, stdout, stderr) => {
 						if (this.currentChild === child) this.currentChild = null;
 						this.children.delete(child);
 						if (!error) {
@@ -354,6 +391,13 @@ export class RipgrepSearcher {
 						// keystroke for a common query rebuilds a full-vault index,
 						// exactly the work rg was meant to avoid.
 						if (error.code === "ERR_CHILD_PROCESS_STDIO_MAXBUFFER") {
+							resolve(this.parseOutput(String(stdout ?? ""), options.limit, needAnyGroup));
+							return;
+						}
+						// Exit code 2 from unreadable paths only (broken or looping folder
+						// links): the matches on stdout are complete for everything
+						// Obsidian can index. Any other stderr line keeps the fallback.
+						if (error.code === 2 && isTraversalOnlyFailure(String(stderr ?? ""))) {
 							resolve(this.parseOutput(String(stdout ?? ""), options.limit, needAnyGroup));
 							return;
 						}

@@ -97,6 +97,40 @@ function clauseHasFilters(parsed) {
  *   orClauses?: AdvancedQueryLike[] | null }} AdvancedQueryLike
  */
 
+/**
+ * The entry of `paths` that is `wanted`: an exact match first, else the first
+ * that differs only in case (the filesystem treats them as one folder on
+ * Windows and macOS), else null. With `caseInsensitive` false (a case-sensitive
+ * filesystem, where "archive" and "Archive" are different folders) only an
+ * exact match counts.
+ * @param {string} wanted
+ * @param {Iterable<string>} paths
+ * @param {boolean} [caseInsensitive]
+ * @returns {string | null}
+ */
+export function matchFolderPath(wanted, paths, caseInsensitive = true) {
+	const lower = wanted.toLowerCase();
+	let folded = null;
+	for (const path of paths) {
+		if (path === wanted) return path;
+		if (caseInsensitive && folded === null && path.toLowerCase() === lower) folded = path;
+	}
+	return folded;
+}
+
+/**
+ * A local-time stamp for export file names: "YYYY-MM-DD HH-mm" with `withTime`,
+ * else "YYYY-MM-DD". (toISOString is UTC, which names an evening export for
+ * tomorrow west of Greenwich.)
+ * @param {Date} date
+ * @param {boolean} withTime
+ */
+export function localStamp(date, withTime) {
+	const pad = (n) => String(n).padStart(2, "0");
+	const day = `${date.getFullYear()}-${pad(date.getMonth() + 1)}-${pad(date.getDate())}`;
+	return withTime ? `${day} ${pad(date.getHours())}-${pad(date.getMinutes())}` : day;
+}
+
 /** Trim slashes/whitespace; the vault root ("/" or "") normalizes to "". */
 export function normalizeFolder(path) {
 	return String(path ?? "")

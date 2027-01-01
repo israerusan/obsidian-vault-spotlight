@@ -6,16 +6,33 @@ import fs from "node:fs";
 import path from "node:path";
 import { TFile, TFolder } from "obsidian";
 
-function walk(dir, base, out) {
+// Obsidian follows symlinked/junction folders, so the fake vault does too. `ancestors`
+// holds the real paths of the directories being walked, so a link loop ends.
+function walk(dir, base, out, ancestors = new Set()) {
+	const real = fs.realpathSync(dir);
+	if (ancestors.has(real)) return;
+	ancestors.add(real);
 	for (const entry of fs.readdirSync(dir, { withFileTypes: true })) {
 		const abs = path.join(dir, entry.name);
-		if (entry.isDirectory()) {
-			walk(abs, base, out);
-		} else if (entry.isFile()) {
+		let isDir = entry.isDirectory();
+		let isFile = entry.isFile();
+		if (entry.isSymbolicLink()) {
+			try {
+				const target = fs.statSync(abs);
+				isDir = target.isDirectory();
+				isFile = target.isFile();
+			} catch {
+				continue; // dangling link
+			}
+		}
+		if (isDir) {
+			walk(abs, base, out, ancestors);
+		} else if (isFile) {
 			const rel = path.relative(base, abs).split(path.sep).join("/");
 			out.push({ rel, abs });
 		}
 	}
+	ancestors.delete(real);
 }
 
 /** Minimal YAML-ish frontmatter: scalars, inline [a, b] arrays, and `- item` blocks. */

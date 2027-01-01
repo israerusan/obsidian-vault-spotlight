@@ -3,6 +3,143 @@
 All notable changes to Vault Spotlight are documented here. This project follows
 [Semantic Versioning](https://semver.org/).
 
+## [2.19.0] - 2027-01-01
+
+A hardening and design pass: the launcher and the settings tab were redrawn, and
+a long list of smaller problems in search, capture, batch actions and settings
+storage were fixed.
+
+### Added
+
+- **Command rows show their hotkey.** Like Obsidian's own command palette, a
+  command that has a hotkey shows it at the right edge of its row.
+- **Every action in the action palette has its own icon.** Before, they shared one
+  bolt (or a sparkle for Pro actions).
+- **The footer shows only the keys that apply to the selected row.** Instead of a
+  long strip of shortcuts, you see the handful that do something for that row:
+  move, Enter, one alternative Enter, actions, save search (once you have typed a
+  query) and Tab. The rest are in the full shortcut sheet.
+- **Escape steps back one layer.** It closes the action palette or the shortcut
+  sheet first, and only then the launcher. Before, Escape closed the whole
+  launcher.
+- **The shortcut sheet opens with Ctrl/Cmd+/ on keyboards where `/` needs Shift**
+  (German, Nordic, French, Spanish and Italian layouts).
+- **A note's exact name comes first.** If you type `2024-07` or `today` and a note
+  has exactly that name, it now sits above the calculator or date row, so Enter
+  opens the note instead of copying a result or creating a daily note.
+- **Setting a property keeps numbers and checkboxes as such.** `count=3` is stored
+  as a number and `done=true` as a checkbox, not as text. Put the value in quotes
+  (`count="3"`) to keep it as text. The prompt says so.
+
+### Changed
+
+- **Result rows, badges, section labels and the selected and checked states were
+  redrawn.** Every kind of row now uses one layout. A checked row is fainter than
+  the selected row, so it no longer looks more selected than the row you are on,
+  and the tick appears as soon as you check a row. Badges that only repeated the
+  obvious ("Folder", "Snippet", "Command", "Quick action", the search engine's
+  name) are gone, and a Pro badge appears only on actions you cannot use yet.
+- **Match reasons only show when they tell you something.** The "Matched
+  filename" badge no longer appears on every row. A match found in a note's path
+  rather than its name, or in an alias, still says so.
+- **The hint line under the search field is shown only while you are new to the
+  launcher.** It is one line that starts with the pointer to the full shortcut
+  sheet, and afterwards the header is a single row. The shortcut sheet stays
+  one click (the keyboard button) or Ctrl/Cmd+/ away.
+- **Saved workflows under "Workflows" no longer repeat a "Workflow" badge.** Only
+  starter workflows are marked there.
+- **The settings tab is rebuilt on Obsidian's own setting rows**, so it looks
+  like the rest of Settings in light and dark themes. The Remove button on
+  snippets is a plain button now; it was styled as a warning.
+- **A license key that is not accepted says so.** The license row reads "Key not
+  accepted" and gives the reason, instead of showing the free plan as if nothing
+  had been entered.
+- **Picking a recent search keeps the mode prefix you have typed.** If the field
+  starts with one (for example `>` for content search), choosing a recent search
+  keeps it, where it used to drop back to a file search.
+- **Closing the launcher returns you to where you were.** Focus goes back to the
+  note (and its cursor) you had before opening it, except when Spotlight just
+  opened something that should keep focus.
+- **The preview scrolls to the match you selected.** In content search it marks
+  the selected line's match, where it used to mark the first occurrence of the
+  word in the note, or the word in the note's title.
+- **Export file names use your local time.** An evening export is no longer named
+  for tomorrow.
+- **Quick capture and daily notes follow your setup.** With no folder set in
+  Obsidian's Daily notes, the daily note is created where "Default location for
+  new notes" points, as Daily notes itself would do. Capturing keeps a note's
+  Windows (CRLF) line endings and its byte-order mark instead of mixing line
+  endings or moving the mark.
+- **"Get Pro" always points at the current checkout page.** A copy stored in your
+  settings by an earlier release could go stale.
+
+### Fixed
+
+- **A resting mouse pointer no longer steals the selection from the keyboard.**
+  When results re-rendered under a pointer you were not moving, the row beneath
+  it became selected and Enter opened the wrong note. Selection now follows the
+  pointer only when you actually move it.
+- **Typing after clicking in the preview or the list goes to the search field.**
+  Before, characters typed after clicking the preview pane, dragging the list
+  scrollbar or clicking an action row went nowhere.
+- **A launcher opened with a search already filled in selects that text**, so
+  typing replaces it. Obsidian moved focus away a moment after opening, and the
+  selection was lost.
+- **Shift+Enter no longer creates a stray note from filter text.** In commands,
+  folders, snippets, capture, open tabs, outline, links and headings modes, the
+  text you typed only filters that mode's rows, but Shift+Enter created a note
+  named after it. It now does nothing there.
+- **Enter that confirms an input-method candidate no longer submits the prompt
+  dialogs** used by batch actions (Chinese, Japanese and Korean input).
+- **A name that contains your query as typed ranks above names that only contain
+  the same letters scattered.** The match is also highlighted where the text
+  really appears, not on the leftmost scattered letters.
+- **Typo-tolerant matching no longer applies to folder paths.** One edit away from
+  a folder's name used to match every file inside that folder.
+- **Open-tab search includes tabs Obsidian has not loaded yet after a restart.**
+  Such tabs used to be missing from open-tab search until you clicked them.
+- **Ripgrep content search follows linked folders** (symbolic links and
+  junctions) the way Obsidian does, and finds notes with an upper-case `.MD`
+  extension. Before, notes inside a linked folder were missing from ripgrep
+  results.
+- **Turkish dotted capital İ matches and highlights correctly**, in content search
+  with and without ripgrep.
+- **A note with a "last opened" time in the future no longer outranks
+  everything.** A device whose clock ran ahead could give a note an ever-growing
+  boost.
+- **A search worker that has crashed fails over at once.** The next search used to
+  wait out a full timeout on the dead worker before falling back.
+- **"next friday" and similar land on the right day for every pair of
+  weekdays**, and a week starts on your locale's first day of the week.
+- **A bare `3d` or `2w` is no longer read as a date.** It hid notes with names like
+  "3D printing" behind a daily-note row. `+3d`, `-2w` and `@3d` still jump.
+- **The calculator gives no answer rather than a wrong one.** That covers `20% + 5`,
+  which was read as a remainder and answered 0, and misplaced commas (`1,5`
+  used to be read as 15). `1,000 + 1` still works, and a very small result
+  keeps its digits (`0.0000015` is no longer rounded to `0.000002`).
+- **Add tag and Set property no longer damage notes that start with a byte-order
+  mark** (files saved by Windows Notepad). They used to add a second properties
+  block above the real one. Add tag also uses a `Tags` property however it is
+  capitalised, instead of creating a second one.
+- **Remove tag reports only the notes it changed.** A note that did not have the
+  tag is no longer counted, and nothing is rewritten for it. It also handles a
+  `Tags` property in any capitalisation and an empty properties block.
+- **Batch move uses an existing folder that differs only in capitalisation** on
+  Windows and macOS, where typing `archive` for `Archive` used to fail with
+  "already exists".
+- **Settings changed on another device are picked up.** When a sync client
+  delivers a newer settings file, the running plugin adopts it instead of
+  overwriting it with its own next save. A freshly installed device's empty
+  settings never replace your workflows, stars or license key.
+- **Starring stops at the limit (50 by default) with a notice.** Starring past it
+  used to drop your oldest stars without saying so, which is how a batch star
+  could wipe hand-picked ones.
+- **"Load starters" adds the starter workflows to your list.** It did nothing
+  unless your list was empty, and it never adds one you already have.
+- **Editing a mode trigger no longer rearranges the other triggers while you
+  type.** A clash that existed only halfway through typing (`>` on the way to
+  `>>`) no longer changes another trigger or the escape character.
+
 ## [2.18.0] - 2026-12-31
 
 A hardening and polish pass: repeated rounds of outside review (Codex, Copilot and a

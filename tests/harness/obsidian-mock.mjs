@@ -4,11 +4,17 @@
 // parseFrontMatterTags) and enough of Modal/Scope/Setting/DOM to actually RUN
 // SpotlightModal.onOpen() and PromptModal, so the modal harness drives production
 // code — not a re-implementation.
-import { createDom, FakeEvent } from "./dom.mjs";
+import { createDom, FakeElement, FakeEvent } from "./dom.mjs";
 
 // One shared fake window+document for the whole harness run.
 export const { window: harnessWindow, document: harnessDocument } = createDom();
 export { FakeEvent };
+
+// Node.contains(): the delegated row listeners use it to check a row belongs to the list.
+FakeElement.prototype.contains ??= function contains(other) {
+	for (let node = other; node; node = node.parentNode) if (node === this) return true;
+	return false;
+};
 
 export class TAbstractFile {}
 
@@ -121,21 +127,43 @@ export class Scope {
 	}
 }
 
+function firstFocusable(root) {
+	for (const child of root.childNodes) {
+		// A tabindex of -1 takes an element out of the focus order, as in the browser.
+		if ((child.tagName === "BUTTON" || child.tagName === "INPUT") && child.getAttribute?.("tabindex") !== "-1") return child;
+		const nested = firstFocusable(child);
+		if (nested) return nested;
+	}
+	return null;
+}
+
 /** Base Modal: builds the containerEl/modalEl/contentEl/titleEl tree in the fake DOM. */
 export class Modal {
 	static opened = [];
 	constructor(app) {
 		this.app = app;
 		this.scope = new Scope();
+		// Obsidian's Modal hands focus back to whatever had it before opening unless this is cleared.
+		this.shouldRestoreSelection = true;
 		this.containerEl = harnessDocument.createElement("div");
 		this.modalEl = this.containerEl.createDiv();
 		this.titleEl = this.modalEl.createDiv();
 		this.contentEl = this.modalEl.createDiv();
+		// Obsidian's Modal constructor registers Escape → close on its own scope,
+		// BEFORE a subclass adds bindings; a scope runs only the first match.
+		this.scope.register([], "Escape", () => {
+			this.close();
+			return false;
+		});
 	}
 	open() {
 		harnessDocument.body.appendChild(this.containerEl);
 		Modal.opened.push(this);
 		this.onOpen();
+		// Obsidian 1.16 then focuses the first focusable control in the modal —
+		// after onOpen has returned, whatever onOpen focused.
+		const focusable = firstFocusable(this.modalEl);
+		if (focusable) focusable.focus();
 	}
 	close() {
 		this.onClose();

@@ -97,9 +97,10 @@ export function parseNaturalDate(rawInput, options = {}) {
 		return null;
 	}
 
-	// +Nd / -Nw / @Nd shorthand
+	// +Nd / -Nw / @Nd shorthand. The sign or "@" is required: a bare "3d" or "2w"
+	// is an ordinary search ("3D printing"), and Enter must not create a daily note.
 	const shorthand = input.match(/^[@+]?(-?\d{1,4})\s*(d|w)$/);
-	if (shorthand) {
+	if (shorthand && /^[-+@]/.test(input)) {
 		const n = Number(shorthand[1]);
 		const days = shorthand[2] === "w" ? n * 7 : n;
 		return build(addDays(today, days), "relative");
@@ -142,7 +143,11 @@ export function parseNaturalDate(rawInput, options = {}) {
 			const cur = today.getDay();
 			let delta = (idx - cur + 7) % 7; // 0..6 forward to the coming weekday
 			if (modifier === "next") {
-				delta = delta === 0 ? 7 : delta + 7;
+				// "next X" is X in the week after the current one, where the week
+				// starts on `weekStartsOn` (0 = Sunday).
+				const ws = Number.isInteger(options.weekStartsOn) ? ((options.weekStartsOn % 7) + 7) % 7 : 0;
+				const pos = (d) => (d - ws + 7) % 7;
+				delta = 7 - pos(cur) + pos(idx);
 			} else if (modifier === "last") {
 				delta = delta === 0 ? -7 : delta - 7;
 			} else if (delta === 0) {

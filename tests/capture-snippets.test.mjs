@@ -1,5 +1,5 @@
 import assert from "assert";
-import { insertCapture } from "../src/core/capture.mjs";
+import { insertCapture, captureNotePath } from "../src/core/capture.mjs";
 import { normalizeSnippets, createSnippet, expandSnippet } from "../src/core/snippets.mjs";
 
 // --- Capture: append --------------------------------------------------------
@@ -107,5 +107,66 @@ assert.equal(clipCursor.cursorOffset, clipCursor.text.length, "no real cursor to
 const multi = expandSnippet("a{{cursor}}b{{cursor}}c");
 assert.equal(multi.text, "abc", "extra cursor tokens removed");
 assert.equal(multi.cursorOffset, 1, "first cursor token anchors the caret");
+
+// --- Inbox note path: always a visible .md note ------------------------------
+assert.equal(captureNotePath("Inbox"), "Inbox.md", "extensionless inbox gets .md");
+assert.equal(captureNotePath("Notes/Inbox"), "Notes/Inbox.md", "folder path gets .md");
+assert.equal(captureNotePath("Inbox.md"), "Inbox.md", ".md is kept");
+assert.equal(captureNotePath("INBOX.MD"), "INBOX.MD", ".md is matched case-insensitively");
+assert.equal(captureNotePath("  "), "", "blank is empty");
+assert.equal(captureNotePath("/Inbox/"), "Inbox.md", "leading and trailing slashes are stripped");
+assert.equal(captureNotePath("Notes\\Inbox"), "Notes/Inbox.md", "backslashes become slashes");
+assert.equal(captureNotePath("/"), "", "a lone slash is empty");
+
+// --- Capture: BOM, empty frontmatter, CRLF ------------------------------------
+{
+	const bomNote = "\uFEFF---\nstatus: open\n---\nbody\n";
+	const pre = insertCapture(bomNote, "CAP", { mode: "prepend" });
+	assert.equal(pre, "\uFEFF---\nstatus: open\n---\nCAP\n\nbody\n", "prepend keeps the BOM first and the properties intact");
+	assert.equal(insertCapture(bomNote, "CAP"), "\uFEFF---\nstatus: open\n---\nbody\nCAP\n", "append keeps the BOM first");
+	assert.equal(
+		insertCapture(bomNote, "CAP", { heading: "Log" }),
+		"\uFEFF---\nstatus: open\n---\nbody\n## Log\nCAP\n",
+		"heading capture keeps the BOM first"
+	);
+
+	const emptyFm = "---\n---\n# Title\n---\nrule\n";
+	assert.equal(
+		insertCapture(emptyFm, "CAP", { mode: "prepend" }),
+		"---\n---\nCAP\n\n# Title\n---\nrule\n",
+		"prepend lands after the empty properties block, not after a later rule"
+	);
+	assert.equal(insertCapture(emptyFm, "CAP"), "---\n---\n# Title\n---\nrule\nCAP\n", "append to an empty-properties note");
+
+	const crlf = "---\r\nstatus: open\r\n---\r\nbody\r\n";
+	const crlfPre = insertCapture(crlf, "CAP", { mode: "prepend" });
+	assert.equal(crlfPre, "---\r\nstatus: open\r\n---\r\nCAP\r\n\r\nbody\r\n", "CRLF prepend stays all CRLF");
+	assert.ok(!/(?<!\r)\n/.test(crlfPre), "no bare LF in the CRLF prepend result");
+	const crlfApp = insertCapture("a\r\nb\r\n", "c");
+	assert.equal(crlfApp, "a\r\nb\r\nc\r\n", "CRLF append stays all CRLF");
+	const crlfHead = insertCapture("# Log\r\nx\r\n# Other\r\n", "CAP", { heading: "Log" });
+	assert.equal(crlfHead, "# Log\r\nx\r\nCAP\r\n# Other\r\n", "CRLF heading insert stays all CRLF");
+	assert.ok(!/(?<!\r)\n/.test(crlfHead), "no bare LF in the CRLF heading result");
+	assert.ok(!/(?<!\r)\n/.test(insertCapture("a\r\nb", "c", { heading: "New" })), "CRLF note with a missing heading stays all CRLF");
+	// The section's last line is the file's last line, with no trailing newline.
+	assert.equal(
+		insertCapture("# Log\r\nitem", "CAP", { heading: "Log" }),
+		"# Log\r\nitem\r\nCAP\r\n",
+		"CRLF note ending mid-section gets CRLF before the capture"
+	);
+	assert.equal(
+		insertCapture("# Log\nitem", "CAP", { heading: "Log" }),
+		"# Log\nitem\nCAP\n",
+		"an LF note ending mid-section is unchanged"
+	);
+}
+
+// --- Snippets: CRLF clipboard keeps the caret offset right ------------------
+{
+	const crlfSnippet = expandSnippet("{{clipboard}}{{cursor}}!", { clipboard: "a\r\nb" });
+	assert.equal(crlfSnippet.text, "a\nb!", "CRLF in a substituted value becomes LF");
+	assert.equal(crlfSnippet.cursorOffset, 3, "caret offset counts the line break once");
+	assert.equal(expandSnippet("{{selection}}", { selection: "x\ry" }).text, "x\ny", "a lone CR becomes LF");
+}
 
 console.log("capture + snippets tests passed");

@@ -356,5 +356,57 @@ const press = (modal, mods, key) => findKey(modal, mods, key).handler(new FakeEv
 	}
 }
 
+// --- Journey 7: daily-note path honours "Default location for new notes" -------
+{
+	const { app } = loadVaultApp(vaultDir);
+	const projects = app.vault.getAllLoadedFiles().find((f) => f.path === "Projects");
+	assert.ok(projects, "J7: the fixture vault has a Projects folder");
+	app.fileManager.getNewFileParent = () => projects;
+	const plugin = makeStubPlugin(app, { isPro: false });
+	const modal = new SpotlightModal(app, plugin, "", "files");
+	modal.open();
+	await settle();
+	const resolved = modal.capture.resolveDatePath(Date.now());
+	assert.ok(resolved.path.startsWith("Projects/"), `J7: the daily note resolves under the default folder (got ${resolved.path})`);
+	modal.close();
+}
+
+// --- Journey 8: a note named like the query keeps row 0 and Enter ------------
+{
+	const { app } = loadVaultApp(vaultDir);
+	await app.vault.create("2024-07.md");
+	const plugin = makeStubPlugin(app, { isPro: false });
+	const modal = new SpotlightModal(app, plugin, "2024-07", "files");
+	modal.open();
+	await settle();
+	assert.equal(modal.items[0]?.kind, "file", "J8: the note named like the query is first");
+	assert.equal(modal.items[0].file.path, "2024-07.md", "J8: it is the 2024-07 note");
+	assert.ok(modal.items.some((it) => it.kind === "calc"), "J8: the calculator row still exists");
+	clipboardWrites.length = 0;
+	press(modal, [], "Enter");
+	await settle();
+	assert.deepEqual(
+		app.openedFiles.map((f) => f.path),
+		["2024-07.md"],
+		"J8: Enter opens the note"
+	);
+	assert.deepEqual(clipboardWrites.splice(0), [], "J8: nothing was copied");
+}
+
+// --- Journey 9: preview highlight terms for a content query ------------------
+{
+	const { app } = loadVaultApp(vaultDir);
+	const plugin = makeStubPlugin(app, { isPro: true });
+	const terms = (query) => {
+		const modal = new SpotlightModal(app, plugin, query, "content");
+		modal.open();
+		const out = modal.search.previewHighlightTerms({ kind: "content" });
+		modal.close();
+		return out;
+	};
+	assert.deepEqual(terms("budget OR roadmap"), ["budget", "roadmap"], "J9: OR is not a highlight term");
+	assert.deepEqual(terms('"launch plan"'), ["launch plan"], "J9: a quoted phrase is one term without quotes");
+}
+
 uninstallWindow();
 console.log("journey tests passed");

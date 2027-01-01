@@ -76,3 +76,21 @@ assert.equal(isRevoked(leaked), true, "the leaked key must be revoked");
 assert.equal(isRevoked(`  ${leaked}\n`), true, "users paste; whitespace must not defeat revocation");
 assert.equal(isRevoked(licenseKey), false, "the re-minted fixture is not revoked, it is simply not our product");
 assert.equal(isRevoked(""), false);
+
+// Revocation is by PAYLOAD: re-encoding the leaked key (the verifier accepts any
+// spelling of the same bytes) must not bring it back.
+{
+	const [leakedPayload, leakedSig] = leaked.split(".");
+	const std = (s) => s.replace(/-/g, "+").replace(/_/g, "/");
+	assert.ok(leaked.includes("_") || leaked.includes("-"), "sanity: the leaked key uses URL-safe characters");
+	assert.equal(isRevoked(std(leaked)), true, "standard-base64 spelling (+ /) is revoked");
+	assert.equal(isRevoked(`${leaked}==`), true, "padded signature is revoked");
+	assert.equal(isRevoked(`${leakedPayload}=.${leakedSig}`), true, "padded payload is revoked");
+	assert.equal(isRevoked(`${leakedPayload}.${"A".repeat(86)}`), true, "a malleated signature is revoked");
+	assert.equal(isRevoked(`${leakedPayload}`), true, "the payload alone is revoked");
+	assert.equal(isRevoked(""), false);
+	assert.equal(isRevoked("garbage"), false);
+	assert.equal(isRevoked(undefined), false);
+	assert.equal(isRevoked(null), false);
+	assert.equal(isRevoked(licenseKey), false, "the current fixture is not revoked");
+}

@@ -1,5 +1,5 @@
 import { App, Component, MarkdownRenderer, Menu, TFile, setIcon } from "obsidian";
-import { buildPreviewExcerpt } from "../core/previewWindow.mjs";
+import { buildPreviewExcerpt, previewAnchorSource, previewAnchorsForLine } from "../core/previewWindow.mjs";
 import { copyToClipboard } from "./batchOps";
 
 /** Host hooks the pane needs from the modal (kept tiny, batchOps-style). */
@@ -50,7 +50,7 @@ export class PreviewPane {
 	}
 
 	/** Debounced: render `file` (markdown only) and highlight/scroll to the relevant passage. */
-	update(file: TFile | null, options: { terms?: string[]; focusText?: string } = {}): void {
+	update(file: TFile | null, options: { terms?: string[]; focusText?: string; line?: number } = {}): void {
 		if (!this.el || !this.component) return;
 		if (this.timer !== null) window.clearTimeout(this.timer);
 		const previewEl = this.el;
@@ -58,6 +58,7 @@ export class PreviewPane {
 		const token = ++this.token;
 		const terms = Array.isArray(options.terms) ? options.terms : [];
 		const focusText = typeof options.focusText === "string" ? options.focusText : "";
+		const line = typeof options.line === "number" ? options.line : undefined;
 
 		this.timer = window.setTimeout(() => {
 			this.timer = null;
@@ -112,7 +113,7 @@ export class PreviewPane {
 						evt.stopPropagation();
 						this.showCopyMenu(evt, file, content);
 					};
-					const excerpt = buildPreviewExcerpt(content, { focusText, terms });
+					const excerpt = buildPreviewExcerpt(content, { focusText, terms, line });
 					child = component.addChild(new Component());
 					return MarkdownRenderer.render(this.app, excerpt, bodyEl, file.path, child).then(() => content);
 				})
@@ -135,7 +136,14 @@ export class PreviewPane {
 					while (staged.firstChild) previewEl.appendChild(staged.firstChild);
 					// Record what's on screen so link clicks resolve relative to it.
 					this.currentFile = file;
-					const hit = highlightFirstMatch(previewEl, [focusText, ...terms]);
+					// The selected line's own text (when the row knows its line and the note
+					// still has the hit there) locates the spot in the rendered body far
+					// better than the bare search terms.
+					const hit = highlightFirstMatch(previewEl, {
+						focusText,
+						terms,
+						anchors: previewAnchorsForLine(previewAnchorSource(content, line, focusText, terms)),
+					});
 					hit?.scrollIntoView({ block: "center" });
 				})
 				.catch(() => {
@@ -256,45 +264,79 @@ function renderPreviewEmpty(target: HTMLElement, icon: string, title: string, de
 }
 
 /**
- * Wraps the first occurrence of any term (case-insensitive) inside `root` in a
- * <mark> and returns it, or null if no term is found. Walks text nodes so it
- * marks rendered text without disturbing the surrounding markdown structure.
+ * Marks the spot in the rendered note body that the selected result points at and
+ * returns the <mark>, or null when nothing matches. Only the body is searched: the
+ * pane's header carries the note's title, which would otherwise win for any term
+ * the title shares. Pass 1 looks for the selected line's own text (`anchors`, see
+ * previewAnchorsForLine, tried in order) and, inside the text node holding it, marks
+ * the earliest query term, or the anchor itself when no term is in that node: the
+ * anchor is usually the whole line, and marking that would hide what matched. Pass 2,
+ * when no anchor is on screen, marks the first occurrence of `focusText` or any term.
+ * Walks text nodes so it marks rendered text without disturbing the surrounding
+ * markdown structure.
  */
-function highlightFirstMatch(root: HTMLElement, terms: string[]): HTMLElement | null {
-	const needles = terms.map((t) => t.toLowerCase()).filter((t) => t.length > 0);
-	if (needles.length === 0) return null;
+function highlightFirstMatch(
+	root: HTMLElement,
+	{ focusText, terms, anchors }: { focusText: string; terms: string[]; anchors: string[] }
+): HTMLElement | null {
+	const body = root.querySelector<HTMLElement>(".vault-spotlight-preview-body");
+	if (!body) return null;
+	const lower = (list: string[]): string[] => list.map((t) => t.toLowerCase()).filter((t) => t.length > 0);
+	const termNeedles = lower(terms);
+	const fallbackNeedles = lower([focusText, ...terms]);
 
 	// Use the element's own document, not the global one — the modal may live
 	// in a popout window.
-	const doc = root.ownerDocument;
-	const walker = doc.createTreeWalker(root, NodeFilter.SHOW_TEXT);
+	const doc = body.ownerDocument;
+	const textNodes: Text[] = [];
+	const walker = doc.createTreeWalker(body, NodeFilter.SHOW_TEXT);
 	let node: Node | null;
 	while ((node = walker.nextNode())) {
-		const text = node.nodeValue ?? "";
-		if (!text.trim()) continue;
-		const low = text.toLowerCase();
+		if ((node.nodeValue ?? "").trim()) textNodes.push(node as Text);
+	}
+
+	/** Earliest occurrence of any needle in `low`, as [index, length] or null. */
+	const earliest = (low: string, list: string[]): [number, number] | null => {
 		let idx = -1;
 		let len = 0;
-		for (const needle of needles) {
+		for (const needle of list) {
 			const at = low.indexOf(needle);
 			if (at !== -1 && (idx === -1 || at < idx)) {
 				idx = at;
 				len = needle.length;
 			}
 		}
-		if (idx === -1) continue;
+		return idx === -1 ? null : [idx, len];
+	};
 
-		const range = doc.createRange();
-		range.setStart(node, idx);
-		range.setEnd(node, idx + len);
-		const mark = doc.createElement("mark");
-		mark.className = "vault-spotlight-preview-hit";
-		try {
-			range.surroundContents(mark);
-			return mark;
-		} catch {
-			return null;
+	for (const anchor of lower(anchors)) {
+		for (const textNode of textNodes) {
+			const low = (textNode.nodeValue ?? "").toLowerCase();
+			const anchorAt = low.indexOf(anchor);
+			if (anchorAt === -1) continue;
+			const [idx, len] = earliest(low, termNeedles) ?? [anchorAt, anchor.length];
+			return markRange(doc, textNode, idx, len);
 		}
 	}
+
+	for (const textNode of textNodes) {
+		const hit = earliest((textNode.nodeValue ?? "").toLowerCase(), fallbackNeedles);
+		if (hit) return markRange(doc, textNode, hit[0], hit[1]);
+	}
 	return null;
+}
+
+/** Wrap `len` characters of `node` from `idx` in a hit <mark>; null if the range can't be wrapped. */
+function markRange(doc: Document, node: Text, idx: number, len: number): HTMLElement | null {
+	const range = doc.createRange();
+	range.setStart(node, idx);
+	range.setEnd(node, idx + len);
+	const mark = doc.createElement("mark");
+	mark.className = "vault-spotlight-preview-hit";
+	try {
+		range.surroundContents(mark);
+		return mark;
+	} catch {
+		return null;
+	}
 }

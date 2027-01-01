@@ -18,12 +18,14 @@ export interface ActionHost {
 	workflows: Pick<WorkflowController, "activateProfile" | "clearProfile" | "saveCurrentWorkflow">;
 	capture: Pick<
 		CaptureController,
-		"copyCalcResult" | "insertCalcResult" | "openOrCreateDatedNote" | "runCapture" | "insertSnippet"
+		"copyCalcResult" | "insertCalcResult" | "runCapture" | "insertSnippet"
 	>;
 	integrations(): SearchIntegrations;
 	/** Available Bases Power Pack views for a `.base` file (empty unless PP premium). */
 	basesPowerPackViews(file: TFile): ReadonlyArray<readonly [view: string, label: string]>;
 	handoffBaseToPowerPack(view: string, path: string): void;
+	/** Close the modal, then open (creating if needed) the dated note for `ms`. */
+	openDatedNote(ms: number): Promise<void>;
 	batchContext(): batchOps.BatchOpsContext;
 	resultItemsForBatch(): ResultItem[];
 	runIntegrationCommand(name: string): void;
@@ -109,7 +111,7 @@ export function buildAvailableActions(context: ResultItem, host: ActionHost): Sp
 				id: "open-daily",
 				name: context.exists ? "Open daily note" : "Create daily note",
 				description: context.path,
-				run: () => void host.capture.openOrCreateDatedNote(context.date),
+				run: () => host.openDatedNote(context.date),
 			},
 		];
 	}

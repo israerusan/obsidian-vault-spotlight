@@ -191,12 +191,13 @@ export function getHelpSections({ isPro = false, prefixes = {}, modifierLabel = 
  * Return only the shortcuts that are actually useful for the currently
  * highlighted row, so the footer never advertises dead or misleading keys.
  */
-export function getShortcutHints({ itemKind = null, defaultNewTab = false, isPro = false, modifierLabel = "Ctrl" }) {
-	const hints = [
-		{ keys: ["↑", "↓"], label: "navigate" },
-		{ keys: ["Tab"], label: "next mode" },
-		{ keys: ["Shift", "Tab"], label: "previous mode" },
-	];
+export function getShortcutHints({ itemKind = null, defaultNewTab = false, modifierLabel = "Ctrl", hasQuery = false }) {
+	// The footer names only the keys that matter for the selected row: navigate,
+	// Enter, at most one secondary Enter variant, the action palette, and (with a
+	// query to save) Mod+S, then Tab. Everything else (new note, previous mode,
+	// the result menu, star, check) lives in the complete help overlay
+	// (getHelpSections).
+	const hints = [{ keys: ["↑", "↓"], label: "navigate" }];
 
 	const openTarget = defaultNewTab ? "same tab" : "new tab";
 	const openLikeKinds = new Set(["file", "content", "heading", "symbol", "editor"]);
@@ -218,56 +219,48 @@ export function getShortcutHints({ itemKind = null, defaultNewTab = false, isPro
 		"create",
 	]);
 
+	const enter = (label) => hints.push({ keys: ["↵"], label });
 	if (openLikeKinds.has(itemKind)) {
-		hints.splice(1, 0,
-			{ keys: ["↵"], label: "open" },
-			{ keys: [modifierLabel, "↵"], label: openTarget },
-			{ keys: ["Shift", "↵"], label: "new note" }
-		);
+		enter("open");
+		hints.push({ keys: [modifierLabel, "↵"], label: openTarget });
 	} else if (itemKind === "folder") {
-		hints.splice(1, 0, { keys: ["↵"], label: "browse" });
+		enter("browse");
 	} else if (itemKind === "history") {
-		hints.splice(1, 0, { keys: ["↵"], label: "search again" });
+		enter("search again");
 	} else if (itemKind === "collection" || itemKind === "profile" || itemKind === "workflow") {
-		hints.splice(1, 0, { keys: ["↵"], label: "apply" });
+		enter("apply");
 	} else if (itemKind === "action" || itemKind === "command") {
-		hints.splice(1, 0, { keys: ["↵"], label: "run" });
+		enter("run");
 	} else if (itemKind === "calc") {
-		hints.splice(1, 0,
-			{ keys: ["↵"], label: "copy" },
-			{ keys: ["Shift", "↵"], label: "insert" }
-		);
+		enter("copy");
+		hints.push({ keys: ["Shift", "↵"], label: "insert" });
 	} else if (itemKind === "datejump") {
-		hints.splice(1, 0, { keys: ["↵"], label: "open daily note" });
+		enter("open daily note");
 	} else if (itemKind === "capture") {
-		hints.splice(1, 0, { keys: ["↵"], label: "capture" });
+		enter("capture");
 	} else if (itemKind === "snippet") {
-		hints.splice(1, 0, { keys: ["↵"], label: "insert" });
+		enter("insert");
 	} else if (itemKind === "create") {
-		hints.splice(1, 0, { keys: ["↵"], label: "create note" });
+		enter("create note");
 	} else if (itemKind === "quickaction") {
 		// Home quick actions have no action palette (see actionPaletteKinds), so just
 		// the confirm chip. The verb differs per action (capture vs open daily note),
 		// so "run" is the honest generic label for the shared row kind.
-		hints.splice(1, 0, { keys: ["↵"], label: "run" });
+		enter("run");
 	} else {
-		hints.splice(1, 0,
-			{ keys: ["↵"], label: "open" },
-			{ keys: [modifierLabel, "↵"], label: openTarget },
-			{ keys: ["Shift", "↵"], label: "new note" }
-		);
+		enter("open");
+		hints.push({ keys: [modifierLabel, "↵"], label: openTarget });
 	}
 
 	if (itemKind && actionPaletteKinds.has(itemKind) && itemKind !== "history" && itemKind !== "action" && itemKind !== "create") {
-		hints.splice(hints.length - 2, 0, { keys: [modifierLabel, "K"], label: "actions" });
+		hints.push({ keys: [modifierLabel, "K"], label: "actions" });
 	}
 
-	if (isPro && itemKind === "file") {
-		hints.splice(hints.length - 2, 0,
-			{ keys: [modifierLabel, "D"], label: "star" },
-			{ keys: getSelectKeys(modifierLabel), label: "check" }
-		);
-	}
+	// Saving a workflow needs a query to save, so the chip appears only once there is one.
+	if (hasQuery) hints.push({ keys: [modifierLabel, "S"], label: "save search" });
+
+	// One chip for both directions; Shift+Tab (previous mode) is in the help overlay.
+	hints.push({ keys: ["Tab"], label: "switch mode" });
 
 	return hints;
 }

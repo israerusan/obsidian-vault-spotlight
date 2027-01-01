@@ -64,13 +64,45 @@ export function fuzzyMatch(query, text, options = {}) {
 		// so a small typo ("dashbaord" → "dashboard") still matches. Compare the
 		// query against each word of the text; keep it cheap by only trying when
 		// the query is long enough to make a typo meaningful.
-		return typoFallback(q, t);
+		// Callers matching whole paths opt out (typos: false): one edit away from
+		// a FOLDER name would otherwise match every file inside it.
+		return options.typos === false ? null : typoFallback(q, t);
 	}
 
-	if (t.includes(q)) score += 20;
-	if (t.startsWith(q)) score += 30;
+	// When the query also occurs as one contiguous run, highlight THAT run
+	// (preferring one that starts a word) instead of the leftmost scattered
+	// letters, and score it at least as high as the scattered alignment.
+	const at = contiguousStart(t, q);
+	if (at !== -1) {
+		let run = 0;
+		const runIndices = [];
+		for (let k = 0; k < q.length; k++) {
+			const ti = at + k;
+			runIndices.push(indexMap ? indexMap[ti] : ti);
+			if (k > 0) run += 8;
+			else if (ti === 0 || /[\s\-_/]/.test(t[ti - 1])) run += 12;
+			else run += 4;
+			if (ti < 6) run += 2;
+		}
+		score = Math.max(score, run) + 20;
+		if (at === 0) score += 30;
+		return { score, indices: runIndices };
+	}
 
 	return { score, indices };
+}
+
+/** Start of the best contiguous occurrence of q in t: the first at a word start, else the first. */
+function contiguousStart(t, q) {
+	let first = -1;
+	let from = 0;
+	for (;;) {
+		const at = t.indexOf(q, from);
+		if (at === -1) return first;
+		if (at === 0 || /[\s\-_/]/.test(t[at - 1])) return at;
+		if (first === -1) first = at;
+		from = at + 1;
+	}
 }
 
 /**
@@ -114,12 +146,12 @@ function foldWithMap(value) {
 function lowerWithMap(value) {
 	const str = String(value);
 	// Fast path: lowercase the whole string at once and skip the per-character index
-	// map. Restricted to ASCII: whole-string toLowerCase can differ from per-character
-	// lowercasing outside ASCII (e.g. Greek context-sensitive final sigma Σ→ς, which is
-	// length-preserving yet changes which characters match), so a non-ASCII string must
-	// use the per-character path to stay byte-for-byte identical to the old behaviour.
+	// map. An equal-length result is a 1:1 index map (the only length-changing
+	// lowercase in the BMP is İ). The one difference from per-character lowercasing is
+	// Greek context-sensitive final sigma (Σ→ς), which foldFinalSigma normalises away,
+	// so non-ASCII text keeps the fast path instead of a per-character concatenation.
 	const bulk = str.toLowerCase();
-	if (bulk.length === str.length && !NON_ASCII.test(str)) return { folded: bulk, map: null };
+	if (bulk.length === str.length) return { folded: foldFinalSigma(bulk), map: null };
 	let folded = "";
 	const map = [];
 	for (let i = 0; i < str.length; i++) {
@@ -139,21 +171,81 @@ function lowerWithMap(value) {
  * where a single edit would match almost anything.
  */
 function typoFallback(q, text) {
-	if (q.length < 4) return null;
-	const tolerance = q.length <= 5 ? 1 : q.length <= 9 ? 2 : 3;
-	let best = Infinity;
-	for (const word of text.toLowerCase().split(/[\s\-_/]+/)) {
-		if (!word) continue;
+	const ql = q.length;
+	if (ql < 4) return null;
+	const tolerance = ql <= 5 ? 1 : ql <= 9 ? 2 : 3;
+	const n = text.length;
+	let best = tolerance + 1;
+	// Walk the (already lowercased) text word by word without splitting it, so a
+	// keystroke over a big vault allocates nothing per file.
+	let start = 0;
+	for (let i = 0; i <= n; i++) {
+		if (i < n && !isSeparator(text.charCodeAt(i))) continue;
+		const len = i - start;
 		// Skip words whose length is too different to ever be within tolerance.
-		if (Math.abs(word.length - q.length) > tolerance) continue;
-		const d = boundedLevenshtein(q, word, tolerance);
-		if (d < best) best = d;
-		if (best === 0) break;
+		if (len > 0 && Math.abs(len - ql) <= tolerance) {
+			const d = wordDistance(q, text, start, len, tolerance);
+			if (d < best) best = d;
+			if (best === 0) break;
+		}
+		start = i + 1;
 	}
 	if (best > tolerance) return null;
 	// Rank below any genuine subsequence match; penalise each edit.
 	return { score: Math.max(1, 8 - best * 2), indices: [] };
 }
+
+// Word separators, as the class /[\s\-_/]/.
+const SEPARATOR = /[\s\-_/]/;
+function isSeparator(code) {
+	// ASCII fast path; anything else defers to the same regex class.
+	if (code < 128) return code === 32 || code === 45 || code === 95 || code === 47 || (code >= 9 && code <= 13);
+	return SEPARATOR.test(String.fromCharCode(code));
+}
+
+// Reused DP rows for wordDistance (grown on demand; never shrunk).
+let rowA = new Uint16Array(64);
+let rowB = new Uint16Array(64);
+
+/**
+ * boundedLevenshtein(a, text.slice(start, start + bl), max) without slicing:
+ * charCodeAt over two typed-array rows, same early exit once the row minimum
+ * exceeds `max`.
+ */
+function wordDistance(a, text, start, bl, max) {
+	const al = a.length;
+	if (rowA.length <= bl) {
+		rowA = new Uint16Array(bl * 2 + 1);
+		rowB = new Uint16Array(bl * 2 + 1);
+	}
+	let prev = rowA;
+	let curr = rowB;
+	for (let j = 0; j <= bl; j++) prev[j] = j;
+	for (let i = 1; i <= al; i++) {
+		curr[0] = i;
+		let rowMin = i;
+		const ac = a.charCodeAt(i - 1);
+		for (let j = 1; j <= bl; j++) {
+			const cost = ac === text.charCodeAt(start + j - 1) ? 0 : 1;
+			let v = prev[j] + 1;
+			const ins = curr[j - 1] + 1;
+			if (ins < v) v = ins;
+			const sub = prev[j - 1] + cost;
+			if (sub < v) v = sub;
+			curr[j] = v;
+			if (v < rowMin) rowMin = v;
+		}
+		if (rowMin > max) return max + 1;
+		const tmp = prev;
+		prev = curr;
+		curr = tmp;
+	}
+	return prev[bl];
+}
+
+// Internal: exposed only so tests can compare them with the reference versions.
+export const typoFallbackInternal = typoFallback;
+export const lowerWithMapInternal = lowerWithMap;
 
 /** Levenshtein distance, short-circuiting once it provably exceeds `max`. */
 export function boundedLevenshtein(a, b, max) {

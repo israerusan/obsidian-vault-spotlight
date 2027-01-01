@@ -11,6 +11,7 @@ import { showOnboarding } from "../core/onboarding.mjs";
 import { getHelpSections, getModePlaceholder, getModifierLabel, getPreviewFocusText } from "../core/modalCopy.mjs";
 import { PRO_UNLOCK_SUMMARY } from "../core/featureGates.mjs";
 import { resolveSavedWorkflows } from "../core/savedWorkflows.mjs";
+import { commandHotkeyLabel } from "../search/commandHotkey";
 import { itemFile, type ResultItem, type SpotlightMode } from "./resultTypes";
 import { PreviewPane } from "./PreviewPane";
 import { CaptureController } from "./CaptureController";
@@ -112,7 +113,6 @@ export class SpotlightModal extends Modal {
 		initialMode: SpotlightMode = "files"
 	) {
 		super(app);
-		this.shouldRestoreSelection = false;
 		this.initialQuery = initialQuery;
 		// The preview follows internal links itself (closing the modal, like
 		// activating a result does) so a Pro user can jump straight from the pane.
@@ -194,6 +194,7 @@ export class SpotlightModal extends Modal {
 				runSearch: () => void this.search.runSearch(),
 				recordSearch: () => this.search.recordSearch(),
 				close: () => this.close(),
+				closeKeepingFocus: () => this.closeKeepingFocus(),
 				searchItems: () => this.search.items,
 				selectedItem: () => this.search.items[this.search.selectedIndex] ?? null,
 				checkedPaths: () => this.search.checkedPaths,
@@ -234,6 +235,18 @@ export class SpotlightModal extends Modal {
 
 		this.focuser.pendingSelectAll = this.initialQuery.length > 0;
 		this.helpBtn.addEventListener("click", () => this.toggleHelp());
+		// The first edit ends the "select the seeded query" window so later focus
+		// retries never re-select text the user is typing.
+		this.inputEl.addEventListener("input", () => this.focuser.cancelSelectAll());
+		// So does placing the caret: a click in the field, or Left/Right (with any
+		// modifier). Otherwise a later focus retry would read the collapsed caret at
+		// the end as "focus came back" and select the seed again. Nothing else on
+		// keydown: the hotkey that opened the launcher can still be held and repeats
+		// keydown events, which must not end the window.
+		this.inputEl.addEventListener("mousedown", () => this.focuser.cancelSelectAll());
+		this.inputEl.addEventListener("keydown", (evt) => {
+			if (evt.key === "ArrowLeft" || evt.key === "ArrowRight") this.focuser.cancelSelectAll();
+		});
 		this.updateHint();
 
 		// Row interactions (hover/click/star/context-menu) are delegated to the list
@@ -343,9 +356,9 @@ export class SpotlightModal extends Modal {
 	}
 
 	/**
-	 * Trigger cheatsheet: every mode prefix stays visible in the modal so the
+	 * Trigger cheatsheet for the first opens: every mode prefix is visible so the
 	 * mode system is discoverable without reading docs (the top complaint
-	 * about comparable switcher plugins).
+	 * about comparable switcher plugins). After onboarding the line is hidden.
 	 */
 	private updateHint(): void {
 		const isPro = this.plugin.settings.isPro;
@@ -353,29 +366,25 @@ export class SpotlightModal extends Modal {
 		const mod = this.modifierLabel;
 		this.hintEl.empty();
 		// New users get the full trigger cheatsheet; once they've opened the launcher
-		// enough times, condense it to the essentials so the header isn't perpetually
-		// dense. showOnboarding is pure + unit-tested in core/onboarding.
+		// enough times the line goes away entirely (it only repeated the footer and the
+		// keyboard button). showOnboarding is pure + unit-tested in core/onboarding.
 		const full = showOnboarding(this.plugin.settings.openCount, this.plugin.settings.onboardingDismissed);
-		// The two persistent affordances are the core pillars — Actions (Cmd/Ctrl+K)
-		// and Workflows (Cmd/Ctrl+S) — so post-onboarding hints emphasize those over
-		// niche mode triggers. Both work on every tier.
-		const core: Array<[string, string]> = [
-			[`${mod}+K`, "actions"],
-			[`${mod}+S`, "save workflow"],
+		this.hintEl.toggleClass("is-hidden", !full);
+		if (!full) return;
+		// A chord is a list of keys (one cap each, like the footer); a typed example
+		// (`2+2`, `#journal`, a prefix character) is a single string and stays one cap.
+		const hints: Array<[string | string[], string]> = [
+			[[mod, "K"], "actions"],
+			[[mod, "S"], "save workflow"],
+			["2+2", "calc"],
+			[prefixes.capture, "capture"],
+			["#journal", "tag"],
+			[prefixes.commands, "commands"],
+			[prefixes.symbols, "outline"],
+			[prefixes.editors, "tabs"],
+			[prefixes.folders, "folders"],
 		];
-		const hints: Array<[string, string]> = full
-			? [
-					...core,
-					["2+2", "calc"],
-					[prefixes.capture, "capture"],
-					["#journal", "tag"],
-					[prefixes.commands, "commands"],
-					[prefixes.symbols, "outline"],
-					[prefixes.editors, "tabs"],
-					[prefixes.folders, "folders"],
-			  ]
-			: [...core];
-		if (isPro && full) {
+		if (isPro) {
 			hints.push(
 				[prefixes.content, "content"],
 				[prefixes.headings, "headings"],
@@ -383,42 +392,51 @@ export class SpotlightModal extends Modal {
 				[prefixes.snippets, "snippets"]
 			);
 		}
-		hints.push(["Tab", "next mode"], ["Shift+Tab", "previous mode"]);
 		// The literal-escape hint is niche; only surface it during first-run onboarding.
-		if (full) hints.push([this.plugin.settings.escapeChar, "literal"]);
+		hints.push([this.plugin.settings.escapeChar, "literal"]);
+		if (isPro) hints.push([[mod, "D"], "star"]);
+		// The line is one row that fades out at the right edge (styles.css), so whatever
+		// does not fit is cut from the end: the pointer to the full sheet goes first so
+		// it can never be the part that is lost. It stays reachable after onboarding
+		// through the header keyboard button and Mod+/.
+		hints.unshift([[mod, "/"], "all shortcuts"]);
+		// Each hint is one nowrap span so a line never breaks between a key and its label.
+		const addHint = (code: string | string[], label: string): void => {
+			const item = this.hintEl.createSpan({ cls: "vault-spotlight-hint-item" });
+			const caps = Array.isArray(code) ? code : [code];
+			caps.forEach((cap, i) => {
+				if (i > 0) item.appendText(" ");
+				item.createEl("code", { text: cap });
+			});
+			item.appendText(` ${label}`);
+		};
 		hints.forEach(([code, label], index) => {
 			if (index > 0) this.hintEl.appendText(" · ");
-			this.hintEl.createEl("code", { text: code });
-			this.hintEl.appendText(` ${label}`);
+			addHint(code, label);
 		});
-		if (isPro) {
-			this.hintEl.appendText(" · ");
-			this.hintEl.createEl("code", { text: `${mod}+D` });
-			this.hintEl.appendText(" star");
-		}
 		// Starters are seeded only for Pro, and only while the user has no workflows of
 		// their own — advertise them exactly then, not on every free-tier open.
 		if (
 			isPro &&
 			resolveSavedWorkflows(this.plugin.settings.savedWorkflows, this.plugin.settings.workflowPresets).length === 0
 		) {
-			this.hintEl.appendText(" · starter workflows in Browse");
+			this.hintEl.appendText(" · ");
+			this.hintEl.createSpan({ cls: "vault-spotlight-hint-item", text: "starter workflows in Browse" });
 		}
-		// A permanent path back to the full trigger sheet, regardless of open count —
-		// so discoverability never dead-ends once the inline hints condense.
-		this.hintEl.appendText(" · ");
-		this.hintEl.createEl("code", { text: `${mod}+/` });
-		this.hintEl.appendText(" shortcuts");
 	}
 
 	private renderLoading(): void {
 		renderLoadingSkeletons(this.resultsEl);
+		// The rows it pointed at are gone.
+		this.inputEl.removeAttribute("aria-activedescendant");
 		this.renderedSelectedIndex = -1;
 	}
 
 	private renderEmptyState(icon: string, title: string, desc: string): void {
 		renderEmptyStateInto(this.resultsEl, icon, title, desc);
 		this.renderedSelectedIndex = -1;
+		// The rows it pointed at are gone.
+		this.inputEl.removeAttribute("aria-activedescendant");
 		// An empty state means no selection: collapse the footer to its base chips
 		// (otherwise it keeps advertising the previously-selected item's keys as dead
 		// keys) and clear the Pro preview pane (otherwise it strands the prior note
@@ -439,6 +457,7 @@ export class SpotlightModal extends Modal {
 			isEmptyQuery: this.inputEl.value.trim().length === 0,
 			showModifiedTime: this.plugin.settings.showModifiedTime,
 			showMatchReasons: this.plugin.settings.ranking.showMatchReasons,
+			hotkeyFor: (id) => commandHotkeyLabel(this.app, id),
 			renderEmptyState: (icon, title, desc) => this.renderEmptyState(icon, title, desc),
 			renderFooter: () => this.renderFooter(),
 		});
@@ -482,23 +501,26 @@ export class SpotlightModal extends Modal {
 
 	private renderFooter(): void {
 		const selected = this.items[this.selectedIndex] ?? null;
-		// The chips are a pure function of the selected item's kind and whether it
-		// is file-backed (the Alt+↵ menu chip); skip the rebuild when neither moved.
-		const sig = `${selected?.kind ?? "none"}|${selected && itemFile(selected) ? "f" : ""}`;
+		// The chips are a pure function of the selected item's kind and whether the
+		// query is empty (the "save search" chip); skip the rebuild when neither moved.
+		const hasQuery = this.inputEl.value.trim().length > 0;
+		const sig = `${selected?.kind ?? "none"}|${hasQuery ? "q" : ""}`;
 		if (sig === this.footerSig) return;
 		this.footerSig = sig;
 		renderFooterShortcuts(this.shortcutsEl, {
 			selected,
 			defaultNewTab: this.plugin.settings.defaultNewTab,
-			isPro: this.plugin.settings.isPro,
 			modifierLabel: this.modifierLabel,
+			hasQuery,
 		});
 	}
 
 	private updateStatus(count: number): void {
 		// Skipped while the action palette is open, where `items` holds actions (not
-		// results) and the checked set must survive into the batch operation.
-		if (!this.modes.actionContext) this.search.pruneCheckedToVisible();
+		// results) and the checked set must survive into the batch operation. Skipped
+		// for the same reason while the recent-search list is showing: its rows are
+		// queries, so pruning would drop every checked row before Escape restores them.
+		if (!this.modes.actionContext && !this.search.isShowingHistory) this.search.pruneCheckedToVisible();
 		renderStatus(this.statusEl, this.inputEl, { count, checkedSize: this.checkedPaths.size });
 	}
 
@@ -585,6 +607,7 @@ export class SpotlightModal extends Modal {
 		this.preview.update(item ? itemFile(item) : null, {
 			terms: this.search.previewHighlightTerms(item),
 			focusText: getPreviewFocusText(item),
+			line: item && "line" in item && typeof item.line === "number" ? item.line : undefined,
 		});
 	}
 
@@ -625,6 +648,7 @@ export class SpotlightModal extends Modal {
 			toggleHelp: () => this.toggleHelp(),
 			toggleCheck: () => this.toggleCheck(),
 			toggleStarSelected: () => this.toggleStarSelected(),
+			refocusInput: () => this.refocusInput(),
 		}, () => this.helpEl !== null);
 	}
 
@@ -701,6 +725,42 @@ export class SpotlightModal extends Modal {
 
 	private focusInput(): void {
 		this.focuser.focus();
+	}
+
+	/**
+	 * Called when a typed key reaches the scope while focus sits elsewhere in the
+	 * modal (a click in the preview pane, a list scrollbar drag, an action row):
+	 * move it back to the input, caret at the end, synchronously so the key lands
+	 * there. Leaves the input alone when it already has focus (its selection is the
+	 * user's) and never steals from another text field.
+	 */
+	private refocusInput(): void {
+		const input = this.inputEl;
+		const active = input.ownerDocument.activeElement;
+		if (active === input) return;
+		if (active) {
+			const tag = active.tagName;
+			if (tag === "INPUT" || tag === "TEXTAREA" || (active as HTMLElement).isContentEditable) return;
+		}
+		input.focus({ preventScroll: true });
+		// While the seeded query is still untouched and selected-on-open applies, keep
+		// it selected so this key replaces the seed instead of being appended to it.
+		if (this.focuser.selectsSeed(input)) {
+			input.select();
+			return;
+		}
+		const end = input.value.length;
+		input.setSelectionRange(end, end);
+	}
+
+	/**
+	 * Close without restoring the selection Obsidian remembered when the modal opened.
+	 * Closing normally hands focus back to whatever had it before; on paths that have
+	 * already opened something that should keep focus, that would take it away.
+	 */
+	private closeKeepingFocus(): void {
+		this.shouldRestoreSelection = false;
+		this.close();
 	}
 
 	/** Release the drill-prefix timer (armed by the input handler; also cleared on
