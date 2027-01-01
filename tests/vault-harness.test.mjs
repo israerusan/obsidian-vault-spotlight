@@ -433,12 +433,16 @@ if (rgInstalled) {
 		const ra = await a;
 		assert.ok(rb.length > 0, "the newer search gets its results");
 		assert.deepEqual(ra, [], "the superseded search stops instead of running rg");
-		// The public search() API passes no isCurrent: overlapping calls both answer.
-		const [x, y] = await Promise.all([
-			slow.search("widget", { useRipgrep: false, limit: 50 }),
-			slow.search("launch", { useRipgrep: false, limit: 50 }),
-		]);
-		assert.ok(x.length > 0 && y.length > 0, "overlapping API searches both get results");
+		// The public search() API passes no isCurrent: overlapping calls both
+		// answer, on the index AND under ripgrep (a new rg run used to kill the
+		// previous one, so the first call came back empty).
+		for (const useRipgrep of [false, true]) {
+			const [x, y] = await Promise.all([
+				slow.search("widget", { useRipgrep, limit: 50 }),
+				slow.search("launch", { useRipgrep, limit: 50 }),
+			]);
+			assert.ok(x.length > 0 && y.length > 0, `overlapping API searches both get results (useRipgrep=${useRipgrep})`);
+		}
 		slow.dispose();
 	}
 

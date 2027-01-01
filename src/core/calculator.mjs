@@ -227,7 +227,8 @@ function evalMathTokens(tokens) {
 		}
 	}
 	if (stack.length !== 1 || !Number.isFinite(stack[0])) return null;
-	return stack[0];
+	// + 0 turns -0 (from "-0^2" or "-0 * 5") into 0, so "-0" is never shown.
+	return stack[0] + 0;
 }
 
 /** Evaluate a pure arithmetic expression, or null if it isn't one. */

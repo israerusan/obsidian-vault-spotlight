@@ -37,6 +37,7 @@ const findKey = (modal, mods, key) =>
 	// after the `if (!isPro) return` gate).
 	assert.ok(!findKey(modal, ["Mod"], "d"), "FREE tier does NOT register the Pro Mod+D (star)");
 	assert.ok(!findKey(modal, ["Mod"], " "), "FREE tier does NOT register the Pro Mod+Space (multi-select)");
+	assert.ok(!findKey(modal, ["Mod", "Shift"], " "), "FREE tier does NOT register Mod+Shift+Space either");
 	modal.close();
 }
 
@@ -165,6 +166,10 @@ const findKey = (modal, mods, key) =>
 	const col = kinds.indexOf("collection");
 	assert.ok(wf >= 0 && pf >= 0 && col >= 0, "browse shows workflow, profile, and collection groups");
 	assert.ok(wf < pf && pf < col, "Workflows rank above profiles, which rank above legacy collections");
+	// Pro registers both multi-select keys: Mod+Space, and Mod+Shift+Space for
+	// the Mac, where Cmd+Space is the system Spotlight.
+	assert.ok(findKey(modal, ["Mod"], " "), "Pro registers Mod+Space");
+	assert.ok(findKey(modal, ["Mod", "Shift"], " "), "Pro registers Mod+Shift+Space");
 	modal.close();
 }
 

@@ -474,6 +474,33 @@ export default class VaultSpotlightPlugin extends Plugin {
 	 * invalid/typo'd key silently vanishes on the next restart. Startup calls
 	 * leave it false so an unchanged verification never writes data.json.
 	 */
+	/**
+	 * Profiles and smart collections created AFTER the one-time migration (the
+	 * old "Save current setup as profile" action kept writing the legacy list)
+	 * showed in Browse with no way to edit or delete them. Fold any that
+	 * savedWorkflows doesn't have yet into it, by id. Pro only: legacy rows were
+	 * Pro-only in Browse, so for a free user a fold would bring back entries they
+	 * never saw (or deleted in 2.17). Returns whether anything was added.
+	 */
+	private foldLegacyWorkflows(): boolean {
+		if (!this.settings.isPro) return false;
+		const have = new Set(this.settings.savedWorkflows.map((w) => w.id));
+		const legacyIds = new Set([
+			...this.settings.searchProfiles.map((p) => p.id),
+			...this.settings.customSearches.map((c) => c.id),
+		]);
+		const orphans = normalizeSavedWorkflows(
+			buildSavedWorkflows({
+				searchProfiles: this.settings.searchProfiles,
+				customSearches: this.settings.customSearches,
+				pinnedCustomSearchIds: this.settings.pinnedCustomSearchIds,
+			})
+		).filter((w) => legacyIds.has(w.id) && !have.has(w.id));
+		if (orphans.length === 0) return false;
+		this.settings.savedWorkflows = normalizeSavedWorkflows([...this.settings.savedWorkflows, ...orphans]);
+		return true;
+	}
+
 	async refreshLicense(persistUnchanged = false): Promise<boolean> {
 		// The decision (next state + whether to persist / resync commands) is pure
 		// and unit-tested in core/licenseTransition; this method just applies it.
@@ -486,7 +513,9 @@ export default class VaultSpotlightPlugin extends Plugin {
 		);
 		this.settings.isPro = transition.isPro;
 		this.settings.licenseEmail = transition.email;
-		if (transition.persist) await this.saveSettings();
+		// Pro activated this session: fold legacy rows now, not at the next load.
+		const folded = transition.isPro ? this.foldLegacyWorkflows() : false;
+		if (transition.persist || folded) await this.saveSettings();
 		if (transition.syncCommands) this.syncCustomSearchCommands();
 		return transition.changed;
 	}
@@ -523,6 +552,10 @@ export default class VaultSpotlightPlugin extends Plugin {
 		}
 		this.settings = Object.assign({}, DEFAULT_SETTINGS, loaded);
 
+		// A hand-edited "isPro": "false" is truthy; only a real true counts (the
+		// license check at startup re-derives it anyway, but the migration below
+		// runs first).
+		this.settings.isPro = this.settings.isPro === true;
 		if (!Array.isArray(this.settings.recentPaths)) this.settings.recentPaths = [];
 		if (!Array.isArray(this.settings.starredPaths)) this.settings.starredPaths = [];
 		if (!Array.isArray(this.settings.pinnedCustomSearchIds)) this.settings.pinnedCustomSearchIds = [];
@@ -651,27 +684,7 @@ export default class VaultSpotlightPlugin extends Plugin {
 			this.settings.savedWorkflows = normalizeSavedWorkflows(buildSavedWorkflows(this.settings));
 			if (this.settings.schemaVersion < 1) this.settings.schemaVersion = 1;
 		} else {
-			// Profiles and smart collections created AFTER the one-time migration
-			// (the old "Save current setup as profile" action kept writing the legacy
-			// list) showed in Browse with no way to edit or delete them. Fold any
-			// that savedWorkflows doesn't have yet into it, once, by id.
-			const have = new Set(this.settings.savedWorkflows.map((w) => w.id));
-			const legacyIds = new Set([
-				...this.settings.searchProfiles.map((p) => p.id),
-				...this.settings.customSearches.map((c) => c.id),
-			]);
-			// Pro only: legacy rows were Pro-only in Browse, so for a free user a
-			// fold would bring back entries they never saw (or deleted in 2.17).
-			const orphans = !this.settings.isPro ? [] : normalizeSavedWorkflows(
-				buildSavedWorkflows({
-					searchProfiles: this.settings.searchProfiles,
-					customSearches: this.settings.customSearches,
-					pinnedCustomSearchIds: this.settings.pinnedCustomSearchIds,
-				})
-			).filter((w) => legacyIds.has(w.id) && !have.has(w.id));
-			if (orphans.length > 0) {
-				this.settings.savedWorkflows = normalizeSavedWorkflows([...this.settings.savedWorkflows, ...orphans]);
-			}
+			this.foldLegacyWorkflows();
 		}
 
 		// Enforce caps against what was loaded from disk.

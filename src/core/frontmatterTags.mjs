@@ -55,38 +55,40 @@ export function removeInlineTag(markdown, rawTag) {
 	const text = String(markdown ?? "");
 	if (!tag) return text;
 	// Only at the start of a line or after whitespace, as Obsidian reads tags:
-	// "[[#client]]" and "[intro](#client)" are links to a heading, not tags.
-	const re = new RegExp(`(^|\\s)#${escapeRegExp(tag)}(?![\\p{L}\\p{N}_/\\-])([ \\t]*)`, "giu");
+	// "[[#client]]" and "[intro](#client)" are links to a heading, not tags. The
+	// tag ends where Obsidian ends one: whitespace or ASCII punctuation (other
+	// than _ / -), or general/supplemental punctuation. Anything else — an
+	// emoji, an accent mark, another letter — makes it a DIFFERENT tag
+	// ("#work🔥", "#cafe\u0301"), which stays.
+	const re = new RegExp(
+		`(^|\\s)#${escapeRegExp(tag)}(?=[\\s!"#$%&'()*+,.:;<=>?@^\`{|}~\\[\\]\\\\\\u2000-\\u206F\\u2E00-\\u2E7F]|$)([ \\t]*)`,
+		"giu"
+	);
 	const fm = text.match(FRONTMATTER);
 	const head = fm ? fm[0] : "";
-	const lines = text.slice(head.length).split("\n");
-	let fence = null;
-	for (let i = 0; i < lines.length; i++) {
-		const line = lines[i];
-		const marker = line.match(/^\s*(`{3,}|~{3,})/);
-		if (fence) {
-			if (marker && marker[1][0] === fence[0] && marker[1].length >= fence.length && /^\s*[`~]+\s*$/.test(line)) fence = null;
-			continue;
-		}
-		if (marker) {
-			fence = marker[1];
-			continue;
-		}
-		// Split off inline code spans; only the prose between them is edited.
-		const parts = splitCodeSpans(line);
+	// Inline code can wrap across the lines of a paragraph, so prose is edited a
+	// paragraph at a time (consecutive non-blank lines outside fences; a heading
+	// is its own paragraph), with code spans found across the whole paragraph.
+	const stripProse = (block) => {
+		const parts = splitCodeSpans(block);
 		for (let p = 0; p < parts.length; p += 2) {
 			const last = p === parts.length - 1;
 			const strip = (segment) =>
 				segment.replace(re, (m, lead, trail, offset, whole) => {
-					if (offset + m.length === whole.length) {
-						// Before inline code: keep one separating space.
-						if (!last) return lead;
-						// End of line: drop the tag and the space before it, but keep
+					const after = whole[offset + m.length];
+					// A tag at the start of a wrapped line keeps that line break.
+					const keepBreak = /[\r\n]/.test(lead) ? lead : "";
+					// Before inline code: keep one separating space.
+					if (after === undefined && !last) return lead;
+					if (after === undefined || after === "\n" || after === "\r") {
+						// End of a line: drop the tag and the space before it, but keep
 						// two or more trailing spaces (a Markdown hard break).
-						return trail.length >= 2 ? trail : "";
+						return keepBreak + (trail.length >= 2 ? trail : "");
 					}
-					// "a #tag, b" -> "a, b": no space left before the punctuation.
-					if (trail === "") return "";
+					// "a #tag, b" -> "a, b": no space left before SENTENCE punctuation.
+					// Before an apostrophe, quote or bracket the space stays
+					// ("see #work's notes" -> "see 's notes" would glue words).
+					if (trail === "") return /^[,.;:!?)\]}]/.test(after) ? keepBreak : lead;
 					// "a #tag b" -> "a b"; "#tag b" -> "b".
 					return lead;
 				});
@@ -98,13 +100,49 @@ export function removeInlineTag(markdown, rawTag) {
 				parts[p] = strip(parts[p]);
 			} while (parts[p] !== before);
 		}
-		lines[i] = parts.join("");
+		return parts.join("");
+	};
+	const out = [];
+	let para = [];
+	const flush = () => {
+		if (para.length > 0) out.push(stripProse(para.join("\n")));
+		para = [];
+	};
+	let fence = null;
+	for (const line of text.slice(head.length).split("\n")) {
+		// A code block can sit inside a blockquote or callout ("> ```"): test the
+		// line without its ">" markers.
+		const inner = line.replace(/^(?:[ \t]*>)+/, "");
+		const marker = inner.match(/^\s*(`{3,}|~{3,})/);
+		if (fence) {
+			if (marker && marker[1][0] === fence[0] && marker[1].length >= fence.length && /^\s*[`~]+\s*$/.test(inner)) fence = null;
+			out.push(line);
+			continue;
+		}
+		if (marker) {
+			flush();
+			fence = marker[1];
+			out.push(line);
+			continue;
+		}
+		if (inner.trim() === "") {
+			flush();
+			out.push(line);
+			continue;
+		}
+		if (/^#{1,6}\s/.test(line)) {
+			flush();
+			out.push(stripProse(line));
+			continue;
+		}
+		para.push(line);
 	}
-	return head + lines.join("\n");
+	flush();
+	return head + out.join("\n");
 }
 
 /**
- * Split a line into [prose, code, prose, code, …, prose]. A code span opens
+ * Split text into [prose, code, prose, code, …, prose]. A code span opens
  * with a run of N backticks and closes at the next run of EXACTLY N
  * (CommonMark), so ``a ` #tag`` is one span; a run with no closer is text.
  */

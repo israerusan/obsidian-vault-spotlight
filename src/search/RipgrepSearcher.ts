@@ -127,7 +127,10 @@ export class RipgrepSearcher {
 	private resolvedCommand: string | null | undefined = undefined;
 	/** In-flight probe, shared so fast typing doesn't launch duplicate cascades. */
 	private resolvePromise: Promise<string | null> | null = null;
+	/** The modal's in-flight rg process: a newer modal search replaces it. */
 	private currentChild: { kill: () => boolean; superseded?: boolean } | null = null;
+	/** Every in-flight process (API searches included), killed on dispose(). */
+	private children = new Set<{ kill: () => boolean; superseded?: boolean }>();
 
 	constructor(
 		private app: App,
@@ -251,14 +254,13 @@ export class RipgrepSearcher {
 			// meaning a file would need more anchor hits than the fallback ever
 			// considers before rg could return fewer results. maxBuffer overflow is
 			// handled gracefully downstream.
-			// In exact mode a few extra lines per file cover matches parseOutput
-			// discards (past the MAX_INDEXED_LINE_LEN character cut), so those
-			// can't use up the cap before a real match further down the file.
-			exact
-				? String(options.limit + 50)
-				: needsPostFilter
-					? String(Math.max(options.limit * 10, 500))
-					: String(options.limit),
+			// Headroom over `limit` for lines parseOutput discards: matches only past
+			// the MAX_INDEXED_LINE_LEN character cut (exact mode), or anchor-only
+			// lines (multi-word groups too big for exact mode). A file needs 500+
+			// such lines before rg could return fewer results than the fallback.
+			exact && !needsPostFilter
+				? String(Math.max(options.limit * 2, options.limit + 50))
+				: String(Math.max(options.limit * 10, 500)),
 			// Cap line length so a minified/one-line file can't blow maxBuffer.
 			// `--max-columns-preview` still prints a usable prefix of an over-long line
 			// instead of an "omitted" notice, so the AND filter and snippet below see
@@ -306,9 +308,12 @@ export class RipgrepSearcher {
 		// resolveCommand() above may have awaited; if a newer search started
 		// meanwhile, stop here rather than kill ITS process below.
 		if (options.isCurrent && !options.isCurrent()) return [];
-		// A new keystroke supersedes any still-running search: kill it so fast
-		// typing can't stack up concurrent full-vault rg processes.
-		this.dispose();
+		// A new keystroke supersedes the modal's still-running search: kill it so
+		// fast typing can't stack up concurrent full-vault rg processes. Only
+		// modal searches (which pass isCurrent) replace each other; a public
+		// search() API call neither kills one nor gets killed.
+		const fromModal = options.isCurrent !== undefined;
+		if (fromModal) this.killModalChild();
 
 		return new Promise<ContentSearchResult[] | null>((resolve) => {
 			let child: { kill: () => boolean; superseded?: boolean };
@@ -324,6 +329,7 @@ export class RipgrepSearcher {
 					},
 					(error, stdout) => {
 						if (this.currentChild === child) this.currentChild = null;
+						this.children.delete(child);
 						if (!error) {
 							resolve(this.parseOutput(String(stdout ?? ""), options.limit, needAnyGroup));
 							return;
@@ -367,12 +373,12 @@ export class RipgrepSearcher {
 				resolve(null);
 				return;
 			}
-			this.currentChild = child;
+			this.children.add(child);
+			if (fromModal) this.currentChild = child;
 		});
 	}
 
-	/** Kill any in-flight rg process (plugin unload, or command change). */
-	dispose(): void {
+	private killModalChild(): void {
 		if (this.currentChild) {
 			this.currentChild.superseded = true;
 			try {
@@ -380,8 +386,23 @@ export class RipgrepSearcher {
 			} catch {
 				// Process may have already exited.
 			}
+			this.children.delete(this.currentChild);
 			this.currentChild = null;
 		}
+	}
+
+	/** Kill every in-flight rg process (plugin unload, or command change). */
+	dispose(): void {
+		for (const child of this.children) {
+			child.superseded = true;
+			try {
+				child.kill();
+			} catch {
+				// Process may have already exited.
+			}
+		}
+		this.children.clear();
+		this.currentChild = null;
 	}
 
 	private parseOutput(

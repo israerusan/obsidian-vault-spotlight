@@ -2,7 +2,7 @@ import { App, TFile } from "obsidian";
 import { RipgrepSearcher } from "./RipgrepSearcher";
 import { CanvasSearcher } from "./CanvasSearcher";
 import { BaseSearcher } from "./BaseSearcher";
-import { WorkerIndex, WorkerTimeoutError } from "./WorkerIndex";
+import { WorkerIndex, WorkerSupersededError, WorkerTimeoutError } from "./WorkerIndex";
 import { isPathExcluded, normalizeExcludeFolders } from "./vaultFiles";
 import { parseContentQuery } from "../core/advancedQuery.mjs";
 import { buildSnippetWindow } from "../core/previewWindow.mjs";
@@ -185,7 +185,8 @@ export class ContentSearcher {
 			base = await this.ripgrep.search(query, {
 				excludeFolders: options.excludeFolders,
 				limit,
-				isCurrent,
+				// Only a caller that can go stale (the modal) lets rg replace its process.
+				isCurrent: callerWants ? isCurrent : undefined,
 			});
 		}
 		if (!isCurrent()) return [];
@@ -233,7 +234,7 @@ export class ContentSearcher {
 				// Plugin unload rejects pending searches too — that's shutdown,
 				// not a worker failure; don't kick off a full-vault index build
 				// for a result nobody will see.
-				if (this.disposed) return [];
+				if (this.disposed || !isCurrent() || err instanceof WorkerSupersededError) return [];
 				if (err instanceof WorkerTimeoutError) {
 					// The worker was too slow to answer, but it's probably still
 					// alive (a GC/OS pause, or one legitimately heavy scan on a huge
@@ -258,7 +259,9 @@ export class ContentSearcher {
 			}
 		}
 
+		if (!isCurrent()) return [];
 		await this.ensureIndex();
+		if (!isCurrent()) return [];
 		const results: ContentSearchResult[] = [];
 		// Bound memory without dropping the true top matches: a one-character
 		// query ("e") matches nearly every line in the vault. Whenever the

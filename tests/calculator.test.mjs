@@ -80,6 +80,7 @@ assert.equal(evaluateExpression("1 toString to valueOf"), null, "inherited names
 // -2^2 is -(2^2). Parens give the other reading, and 2^-3 still works.
 assert.equal(evaluateExpression("-2^2")?.value, -4, "-2^2 is -(2^2)");
 assert.equal(evaluateExpression("(-2)^2")?.value, 4, "(-2)^2 is 4");
+assert.ok(Object.is(evaluateExpression("-0^2")?.value, 0), "-0^2 is 0, not -0");
 assert.equal(evaluateExpression("-(2)^2")?.value, -4, "-(2)^2 is -4");
 assert.equal(evaluateExpression("-(3 + 4) * 2")?.value, -14, "unary before parens then *");
 approx(evaluateExpression("2^-3").value, 0.125, "negative exponent");

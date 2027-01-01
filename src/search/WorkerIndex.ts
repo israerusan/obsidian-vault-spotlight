@@ -34,6 +34,17 @@ export class WorkerTimeoutError extends Error {}
 const COLD_SEARCH_TIMEOUT_MS = 15000;
 const WARM_SEARCH_TIMEOUT_MS = 3000;
 
+/**
+ * A search dropped because its caller moved on. Rejected (not resolved []) so
+ * ContentSearcher doesn't count it as "the worker answered" — that reset the
+ * timeout streak and kept a dead worker from ever being retired.
+ */
+export class WorkerSupersededError extends Error {
+	constructor() {
+		super("content search superseded");
+	}
+}
+
 export class WorkerIndex {
 	private built = false;
 	private buildPromise: Promise<void> | null = null;
@@ -140,6 +151,9 @@ export class WorkerIndex {
 		isCurrent: () => boolean = () => true
 	): Promise<WorkerIndexRow[]> {
 		await this.ensureBuilt();
+		// The first search on a cold index waits for the build; a query typed in
+		// the meantime makes it obsolete, so don't start its full scan.
+		if (!isCurrent()) throw new WorkerSupersededError();
 		return new Promise<WorkerIndexRow[]>((resolve, reject) => {
 			const run = (): void => this.scan(groups, limit, excluded, resolve, reject);
 			if (!this.scanning) {
@@ -158,7 +172,7 @@ export class WorkerIndex {
 				next.run();
 				return;
 			}
-			next.resolve([]);
+			next.reject(new WorkerSupersededError());
 		}
 	}
 

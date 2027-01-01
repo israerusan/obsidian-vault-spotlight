@@ -9,6 +9,7 @@ export { SymbolSearcher } from "../../src/search/SymbolSearcher";
 export { CanvasSearcher } from "../../src/search/CanvasSearcher";
 export { BaseSearcher } from "../../src/search/BaseSearcher";
 export { RipgrepSearcher } from "../../src/search/RipgrepSearcher";
+export { WorkerIndex } from "../../src/search/WorkerIndex";
 export { TFile } from "obsidian";
 
 // Modal-driving harness surface.

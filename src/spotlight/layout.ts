@@ -287,6 +287,12 @@ export function attachSpotlightListeners(
 	// The star toggle stays on mousedown: it must preventDefault to keep focus in
 	// the input (a re-search would reset the selection and scroll to the top).
 	resultsEl.addEventListener("mousedown", (evt) => {
+		// The check box acts on click, but its mousedown must not take focus from
+		// the input either, or typing after checking rows goes nowhere.
+		if ((evt.target as HTMLElement).closest(".vault-spotlight-check")) {
+			evt.preventDefault();
+			return;
+		}
 		const starBtn = (evt.target as HTMLElement).closest<HTMLElement>(".vault-spotlight-star-btn");
 		if (!starBtn) return;
 		const index = host.rowIndexFromEvent(evt);

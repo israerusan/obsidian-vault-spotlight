@@ -83,5 +83,25 @@ const plugin = (app) => new VaultSpotlightPlugin(app, { id: "vault-spotlight", d
 	assert.ok(disk.has(`${DIR}/data.json`));
 }
 
+// Legacy profiles missing from savedWorkflows: folded in for Pro (they showed
+// in Browse with no way to delete them), left alone for free users (who never
+// saw them, or deleted them in 2.17), and "isPro": "false" is not Pro.
+{
+	const legacy = (isPro) =>
+		JSON.stringify({
+			isPro,
+			savedWorkflows: [{ id: "kept", name: "Kept", query: "a", mode: "files" }],
+			searchProfiles: [{ id: "orphan", name: "Orphan", defaultMode: "content", defaultQuery: "x" }],
+		});
+	for (const [isPro, expectFold] of [[true, true], [false, false], ["false", false]]) {
+		const { app } = makeApp({ [`${DIR}/data.json`]: legacy(isPro) });
+		const p = plugin(app);
+		await p.loadSettings();
+		const ids = p.settings.savedWorkflows.map((w) => w.id);
+		assert.equal(ids.includes("orphan"), expectFold, `orphan profile folded=${expectFold} for isPro=${JSON.stringify(isPro)}`);
+		assert.ok(ids.includes("kept"), "existing workflows are kept");
+	}
+}
+
 uninstallWindow();
 console.log("settings wiring tests passed");

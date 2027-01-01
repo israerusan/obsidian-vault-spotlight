@@ -61,6 +61,21 @@ assert.ok(removeInlineTag("See #clients list", "client").includes("#clients"), "
 	assert.equal(removeInlineTag("a #client  ", "client"), "a  ", "…also when the tag ends the line");
 	assert.equal(removeInlineTag("``code ` #client`` stays", "client"), "``code ` #client`` stays", "a double-backtick span holding a backtick is code");
 	assert.equal(removeInlineTag("a ` #client b", "client"), "a ` b", "an unclosed backtick is plain text");
+	assert.equal(removeInlineTag("`code\n#client\ncode`", "client"), "`code\n#client\ncode`", "an inline code span wrapped over lines is code");
+	assert.equal(removeInlineTag("a\n#client\nb", "client"), "a\n\nb", "a tag alone on a line leaves the line (not a join)");
+	// Obsidian's tag terminators: an emoji or accent mark makes a different tag.
+	for (const other of ["a #client🔥 b", "a #client\u0301 b", "a #clientx b"]) {
+		assert.equal(removeInlineTag(other, "client"), other, `a different tag is untouched: ${JSON.stringify(other)}`);
+	}
+	assert.equal(removeInlineTag("see #client's notes", "client"), "see 's notes", "before an apostrophe the space stays");
+	assert.equal(removeInlineTag("a #client. b", "client"), "a. b", "before sentence punctuation the space goes");
+	assert.equal(removeInlineTag("a #client  \r\nb", "client"), "a  \r\nb", "a hard break on a CRLF line survives");
+	const callout = "> [!example]\n> ```bash\n> echo #client\n> ```\n> text #client";
+	assert.equal(removeInlineTag(callout, "client"), "> [!example]\n> ```bash\n> echo #client\n> ```\n> text", "code in a callout is untouched");
+	assert.equal(removeInlineTag("a\n#client, b", "client"), "a\n, b", "a wrapped line keeps its break");
+	assert.equal(removeInlineTag("x #client\r\ny", "client"), "x\r\ny", "CRLF line ends are kept");
+	assert.equal(removeInlineTag("# Title #client\ntext", "client"), "# Title\ntext", "a tag in a heading goes");
+	assert.equal(removeInlineTag("`a\n\n#client b`", "client"), "`a\n\nb`", "a blank line ends a paragraph, so no span crosses it");
 }
 
 const moc = buildMocMarkdown([
