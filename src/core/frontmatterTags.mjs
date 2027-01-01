@@ -39,7 +39,8 @@ export function removeTagFromTags(value, rawTag) {
 	return list.length > 0 ? list : null;
 }
 
-const FRONTMATTER = /^---\r?\n[\s\S]*?\r?\n---[ \t]*(?:\r?\n|$)/;
+// (A file may start with a byte-order mark before its frontmatter.)
+const FRONTMATTER = /^﻿?---\r?\n[\s\S]*?\r?\n---[ \t]*(?:\r?\n|$)/;
 
 // Where Obsidian ends a tag: whitespace, ASCII punctuation other than _ / -,
 // or general/supplemental punctuation. Anything else (an emoji, an accent mark,
@@ -355,6 +356,11 @@ function classifyLines(text) {
 		// Indented within a quote ("> " then 4+ columns): the same.
 		if (!blank && quote && columns(inner.match(/^[ \t]*/)[0]) >= 5) {
 			skipped("indent", rawLine);
+			continue;
+		}
+		// Display math on one line ("$$ x $$"): Obsidian reads no tags in it.
+		if (line.includes("$$")) {
+			skipped("html", rawLine);
 			continue;
 		}
 		// Inline HTML anywhere on the line (<code>, <kbd>, …) may hold code.
