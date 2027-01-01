@@ -40,7 +40,7 @@ export function removeTagFromTags(value, rawTag) {
 }
 
 // (A file may start with a byte-order mark before its frontmatter.)
-const FRONTMATTER = /^﻿?---\r?\n[\s\S]*?\r?\n---[ \t]*(?:\r?\n|$)/;
+const FRONTMATTER = /^\uFEFF?---\r?\n[\s\S]*?\r?\n---[ \t]*(?:\r?\n|$)/;
 
 // Where Obsidian ends a tag: whitespace, ASCII punctuation other than _ / -,
 // or general/supplemental punctuation. Anything else (an emoji, an accent mark,
@@ -263,6 +263,7 @@ function classifyLines(text) {
 	let fenceIndent = 0;
 	let fenceInList = false;
 	let mathBlock = null;
+	let mathDepth = 0;
 	// Lines the text scan skips can still open an inline code span that runs
 	// on into the next lines.
 	const skipped = (kind, raw) => {
@@ -311,6 +312,8 @@ function classifyLines(text) {
 		}
 		// $$ display math (Obsidian doesn't read tags there: code) and %%
 		// comment blocks (it does: the text scan skips them, the cache decides).
+		// Like a fence, a block opened inside a quote ends with the quote.
+		if (mathBlock && depth < mathDepth) mathBlock = null;
 		if (mathBlock) {
 			if (inner.includes(mathBlock)) mathBlock = null;
 			kinds.push(mathBlock === "$$" || inner.includes("$$") ? "code" : "html");
@@ -341,6 +344,7 @@ function classifyLines(text) {
 		const delim = inner.match(/^[ \t]{0,3}(\$\$|%%)/);
 		if (delim && !inner.slice(inner.indexOf(delim[1]) + 2).includes(delim[1])) {
 			mathBlock = delim[1];
+			mathDepth = depth;
 			kinds.push(delim[1] === "$$" ? "code" : "html");
 			continue;
 		}
@@ -413,8 +417,12 @@ function offsetInProse(layout, offset, listRanges) {
 }
 
 /**
- * Fallback for when Obsidian's cache can't be used (see removeTagAtOffsets):
- * strip inline `#tag` occurrences by reading the text, cautiously. Matching is
+ * Text-only removal, with no Obsidian cache to go by. Batch remove tag no
+ * longer uses it (it waits for a fresh cache instead of guessing); it stays as
+ * the tested reference for classifyLines, whose reading of code the offsets
+ * path still checks every cached offset against.
+ *
+ * Strips inline `#tag` occurrences by reading the text, cautiously. Matching is
  * case-insensitive like Obsidian's tag pane, and a tag ends where Obsidian
  * ends one ("#work," loses the tag and keeps the comma; "#work-log",
  * "#work/area" and "#work🔥" are different tags and stay). Left alone:

@@ -1,8 +1,8 @@
-import { App, Notice, TFile, normalizePath, parseYaml } from "obsidian";
+import { App, type CachedMetadata, Notice, TFile, normalizePath, parseYaml } from "obsidian";
 import type VaultSpotlightPlugin from "../main";
 import { PromptModal } from "./PromptModal";
 import { itemFile, type ResultItem } from "./resultTypes";
-import { addTagToTags, normalizeTag, removeInlineTag, removeTagAtOffsets, removeTagFromTags } from "../core/frontmatterTags.mjs";
+import { addTagToTags, normalizeTag, removeTagAtOffsets, removeTagFromTags } from "../core/frontmatterTags.mjs";
 import { collectFileTags } from "../search/metadata";
 import { buildMocMarkdown, buildResultMarkdown } from "../core/resultMarkdown.mjs";
 
@@ -169,6 +169,29 @@ function cacheMatchesFile(app: App, file: TFile): boolean | undefined {
 	return record.mtime === file.stat.mtime && record.size === file.stat.size;
 }
 
+/**
+ * The note's metadata cache once it describes the file on disk: right away
+ * when it already does, else after Obsidian re-reads the note (its "changed"
+ * event), giving up after a few seconds. Null if there is still none.
+ */
+async function freshFileCache(app: App, file: TFile, timeoutMs = 3000): Promise<CachedMetadata | null> {
+	const current = app.metadataCache.getFileCache(file);
+	if (current && cacheMatchesFile(app, file) !== false) return current;
+	await new Promise<void>((resolve) => {
+		const timer = window.setTimeout(done, timeoutMs);
+		const ref = app.metadataCache.on("changed", (changed) => {
+			if (changed.path === file.path) done();
+		});
+		function done(): void {
+			window.clearTimeout(timer);
+			app.metadataCache.offref(ref);
+			resolve();
+		}
+	});
+	const after = app.metadataCache.getFileCache(file);
+	return after && cacheMatchesFile(app, file) !== false ? after : null;
+}
+
 export function batchRemoveTag(ctx: BatchOpsContext): void {
 	const files = markdownFilesForBatch(ctx);
 	if (files.length === 0) {
@@ -189,37 +212,41 @@ export function batchRemoveTag(ctx: BatchOpsContext): void {
 					// Body tags first, while Obsidian's cache still describes the file
 					// (the frontmatter edit below shifts every offset). Remove exactly
 					// the occurrences Obsidian parsed as this tag, so code blocks,
-					// inline code and callouts are decided by Obsidian's own parser;
-					// if the cache and the text disagree (a stale cache), fall back
-					// to the cautious text scan.
+					// inline code and callouts are decided by Obsidian's own parser.
+					// Never a guess: with no fresh cache for this note (it was just
+					// edited and Obsidian hasn't re-read it) wait for one, and if the
+					// text still doesn't match it, leave the note alone and count it
+					// as failed.
 					const wanted = cleaned.toLowerCase();
-					const cache = ctx.app.metadataCache.getFileCache(file);
-					// No cache: null, so the text scan runs instead. A stale one is
-					// caught by removeTagAtOffsets (via cacheEnd) and falls back too.
-					const offsets = cache
-						? (cache.tags ?? [])
-								.filter((t) => normalizeTag(t.tag).toLowerCase() === wanted)
-								.map((t) => t.position.start.offset)
-						: null;
-					const sections = cache?.sections ?? [];
-					const cacheEnd = sections.length > 0 ? sections[sections.length - 1].position.end.offset : undefined;
-					const listRanges = (cache?.listItems ?? []).map(
-						(li): [number, number] => [li.position.start.offset, li.position.end.offset]
-					);
-					await ctx.app.vault.process(file, (content) => {
-						// processFrontMatter below throws on YAML it can't parse; find that
-						// out now, before the body is written, so a note is never left
-						// half-edited (throwing here cancels this write too).
-						const fm = /^﻿?---\r?\n([\s\S]*?)\r?\n---[ \t]*(?:\r?\n|$)/.exec(content);
-						if (fm) parseYaml(fm[1]);
-						// The cache is only trusted for the exact file version it was
-						// built from; otherwise (or if that can't be told) cacheEnd and
-						// the per-offset checks still guard, and the text scan runs.
-						const trusted = cacheMatchesFile(ctx.app, file) === false ? null : offsets;
-						return (
-							removeTagAtOffsets(content, cleaned, trusted, cacheEnd, listRanges) ?? removeInlineTag(content, cleaned)
+					for (let attempt = 0; ; attempt++) {
+						const cache = await freshFileCache(ctx.app, file);
+						if (!cache) throw new Error(`Obsidian hasn't indexed ${file.path} yet; try again in a moment.`);
+						const offsets = (cache.tags ?? [])
+							.filter((t) => normalizeTag(t.tag).toLowerCase() === wanted)
+							.map((t) => t.position.start.offset);
+						const sections = cache.sections ?? [];
+						const cacheEnd = sections.length > 0 ? sections[sections.length - 1].position.end.offset : undefined;
+						const listRanges = (cache.listItems ?? []).map(
+							(li): [number, number] => [li.position.start.offset, li.position.end.offset]
 						);
-					});
+						let stale = false;
+						await ctx.app.vault.process(file, (content) => {
+							// processFrontMatter below throws on YAML it can't parse; find
+							// that out now, before the body is written, so a note is never
+							// left half-edited (throwing here cancels this write too).
+							const fm = /^\uFEFF?---\r?\n([\s\S]*?)\r?\n---[ \t]*(?:\r?\n|$)/.exec(content);
+							if (fm) parseYaml(fm[1]);
+							const out =
+								cacheMatchesFile(ctx.app, file) === false
+									? null
+									: removeTagAtOffsets(content, cleaned, offsets, cacheEnd, listRanges);
+							if (out === null) stale = true;
+							return out ?? content;
+						});
+						if (!stale) break;
+						// The note changed under us: once more with the re-read cache.
+						if (attempt >= 1) throw new Error(`${file.path} kept changing; its body tags were left alone.`);
+					}
 					await ctx.app.fileManager.processFrontMatter(file, (fm: Record<string, unknown>) => {
 						const next = removeTagFromTags(fm.tags, cleaned);
 						if (next === null) delete fm.tags;
