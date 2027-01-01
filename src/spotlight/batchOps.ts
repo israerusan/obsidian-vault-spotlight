@@ -51,11 +51,15 @@ async function runBatch(
 	noun = "note"
 ): Promise<void> {
 	const outcomes = await Promise.allSettled(files.map((file) => op(file)));
-	const failed = outcomes.filter((o) => o.status === "rejected").length;
+	const reasons = outcomes
+		.filter((o): o is PromiseRejectedResult => o.status === "rejected")
+		.map((o) => (o.reason instanceof Error ? o.reason.message : String(o.reason)));
+	const failed = reasons.length;
 	const ok = outcomes.length - failed;
-	notifyBatchSummary(verb, ok, failed, noun);
+	// The first reason is shown (they are written for the user); all are logged.
+	notifyBatchSummary(verb, ok, failed, noun, reasons[0]);
 	if (failed > 0) {
-		console.error(`[VaultSpotlight] ${verb}: ${failed} of ${outcomes.length} file(s) failed.`);
+		console.error(`[VaultSpotlight] ${verb}: ${failed} of ${outcomes.length} file(s) failed.`, reasons);
 	}
 }
 
@@ -64,9 +68,10 @@ async function runBatch(
  * every batch op reports through, so the parallel (runBatch) and the sequential
  * (batchMoveFiles) paths can't drift in wording or pluralisation.
  */
-function notifyBatchSummary(verb: string, ok: number, failed: number, noun = "note"): void {
+function notifyBatchSummary(verb: string, ok: number, failed: number, noun = "note", firstReason?: string): void {
 	const base = `Vault Spotlight: ${verb} ${ok} ${noun}${ok === 1 ? "" : "s"}`;
-	new Notice(failed > 0 ? `${base} (${failed} failed).` : `${base}.`);
+	if (failed === 0) new Notice(`${base}.`);
+	else new Notice(`${base} (${failed} failed${firstReason ? `: ${firstReason}` : ""}).`, firstReason ? 10000 : undefined);
 }
 
 function markdownFilesForBatch(ctx: BatchOpsContext): TFile[] {
@@ -304,10 +309,16 @@ export function batchRemoveTag(ctx: BatchOpsContext): void {
 						const after = bodyAfter;
 						if (before !== null && after !== null && before !== after) {
 							let restored = false;
-							await ctx.app.vault.process(file, (content) => {
-								restored = content === after;
-								return restored ? before : content;
-							});
+							try {
+								await ctx.app.vault.process(file, (content) => {
+									restored = content === after;
+									return restored ? before : content;
+								});
+							} catch (rollbackErr) {
+								throw new Error(
+									`${file.path}: body tags were removed but the tags property couldn't be updated, and putting the body back failed too (${String(err)}; ${String(rollbackErr)})`
+								);
+							}
 							if (!restored) {
 								throw new Error(
 									`${file.path}: body tags were removed but the tags property couldn't be updated, and the note changed in between, so it wasn't rolled back (${String(err)})`
