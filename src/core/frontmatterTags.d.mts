@@ -9,5 +9,6 @@ export function removeTagAtOffsets(
 	rawTag: string,
 	offsets: number[] | null,
 	cacheEnd?: number,
-	listRanges?: Array<[number, number]>
+	listRanges?: Array<[number, number]>,
+	cacheVerified?: boolean
 ): string | null;

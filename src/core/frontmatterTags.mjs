@@ -189,9 +189,11 @@ const lineAt = (text, index) => {
  * doesn't fit it has changed since the cache was built (a stale cache could
  * otherwise point into code, or miss a tag typed since). `listRanges` are the
  * cache's list items as [start, end) offsets: an offset on an indented line is
- * trusted only inside one.
+ * trusted only inside one. With `cacheVerified` (the caller proved the cache
+ * describes exactly this text) those code checks are skipped: they exist only
+ * to catch a stale cache, and Obsidian's reading is the one that counts.
  */
-export function removeTagAtOffsets(markdown, rawTag, offsets, cacheEnd, listRanges = []) {
+export function removeTagAtOffsets(markdown, rawTag, offsets, cacheEnd, listRanges = [], cacheVerified = false) {
 	const tag = normalizeTag(rawTag);
 	let text = String(markdown ?? "");
 	if (!tag) return text;
@@ -211,7 +213,7 @@ export function removeTagAtOffsets(markdown, rawTag, offsets, cacheEnd, listRang
 		if (!Number.isInteger(off) || off < 0 || off >= text.length) return null;
 		at.lastIndex = off;
 		const m = at.exec(text);
-		if (!m || !offsetInProse(layout, off, listRanges)) return null;
+		if (!m || (!cacheVerified && !offsetInProse(layout, off, listRanges))) return null;
 		const prev = off > 0 ? text[off - 1] : "\n";
 		const isBreak = prev === "\n" || prev === "\r";
 		if (!isBreak && !/\s/.test(prev)) return null; // Obsidian never reports that
@@ -417,10 +419,11 @@ function offsetInProse(layout, offset, listRanges) {
 }
 
 /**
- * Text-only removal, with no Obsidian cache to go by. Batch remove tag no
- * longer uses it (it waits for a fresh cache instead of guessing); it stays as
- * the tested reference for classifyLines, whose reading of code the offsets
- * path still checks every cached offset against.
+ * Text-only removal, with no Obsidian cache to go by. Batch remove tag never
+ * edits a note with it (it waits for a fresh cache instead of guessing); it
+ * only uses it as a detector when the cache's freshness can't be proven (a
+ * tag the scan still finds after the offsets edit fails the note). It is also
+ * the tested reference for classifyLines.
  *
  * Strips inline `#tag` occurrences by reading the text, cautiously. Matching is
  * case-insensitive like Obsidian's tag pane, and a tag ends where Obsidian

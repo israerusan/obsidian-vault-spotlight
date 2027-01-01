@@ -2,7 +2,7 @@ import { App, type CachedMetadata, Notice, TFile, normalizePath, parseYaml } fro
 import type VaultSpotlightPlugin from "../main";
 import { PromptModal } from "./PromptModal";
 import { itemFile, type ResultItem } from "./resultTypes";
-import { addTagToTags, normalizeTag, removeTagAtOffsets, removeTagFromTags } from "../core/frontmatterTags.mjs";
+import { addTagToTags, normalizeTag, removeInlineTag, removeTagAtOffsets, removeTagFromTags } from "../core/frontmatterTags.mjs";
 import { collectFileTags } from "../search/metadata";
 import { buildMocMarkdown, buildResultMarkdown } from "../core/resultMarkdown.mjs";
 
@@ -162,27 +162,37 @@ export function batchAddTag(ctx: BatchOpsContext): void {
  * tell") and callers rely on their other staleness checks.
  */
 function cacheMatchesFile(app: App, file: TFile): boolean | undefined {
+	const stamp = cacheStamp(app, file);
+	return stamp === undefined ? undefined : stamp.mtime === file.stat.mtime && stamp.size === file.stat.size;
+}
+
+/** The mtime and size of the file version the cache was built from, if Obsidian exposes them. */
+function cacheStamp(app: App, file: TFile): { mtime: number; size: number } | undefined {
 	const records = (app.metadataCache as unknown as { fileCache?: Record<string, { mtime?: unknown; size?: unknown }> })
 		.fileCache;
 	const record = records?.[file.path];
 	if (!record || typeof record.mtime !== "number" || typeof record.size !== "number") return undefined;
-	return record.mtime === file.stat.mtime && record.size === file.stat.size;
+	return { mtime: record.mtime, size: record.size };
 }
 
 /**
  * The note's metadata cache once it describes the file on disk: right away
- * when it already does, else after Obsidian re-reads the note (its "changed"
- * event), giving up after a few seconds. Null if there is still none.
+ * when it already does (unless `mustWait`), else after Obsidian re-reads the
+ * note (its "changed" event), giving up after a few seconds. Null if there is
+ * still none.
  */
-async function freshFileCache(app: App, file: TFile, timeoutMs = 3000): Promise<CachedMetadata | null> {
+async function freshFileCache(app: App, file: TFile, mustWait = false, timeoutMs = 3000): Promise<CachedMetadata | null> {
 	const current = app.metadataCache.getFileCache(file);
-	if (current && cacheMatchesFile(app, file) !== false) return current;
+	if (!mustWait && current && cacheMatchesFile(app, file) !== false) return current;
 	await new Promise<void>((resolve) => {
+		let settled = false;
 		const timer = window.setTimeout(done, timeoutMs);
 		const ref = app.metadataCache.on("changed", (changed) => {
 			if (changed.path === file.path) done();
 		});
 		function done(): void {
+			if (settled) return;
+			settled = true;
 			window.clearTimeout(timer);
 			app.metadataCache.offref(ref);
 			resolve();
@@ -218,9 +228,14 @@ export function batchRemoveTag(ctx: BatchOpsContext): void {
 					// text still doesn't match it, leave the note alone and count it
 					// as failed.
 					const wanted = cleaned.toLowerCase();
+					let bodyBefore: string | null = null;
+					let bodyAfter: string | null = null;
 					for (let attempt = 0; ; attempt++) {
-						const cache = await freshFileCache(ctx.app, file);
+						// A retry waits for Obsidian to re-read the note (it just changed).
+						const cache = await freshFileCache(ctx.app, file, attempt > 0);
 						if (!cache) throw new Error(`Obsidian hasn't indexed ${file.path} yet; try again in a moment.`);
+						// The file version this cache describes, to hold the write to it.
+						const stamp = cacheStamp(ctx.app, file);
 						const offsets = (cache.tags ?? [])
 							.filter((t) => normalizeTag(t.tag).toLowerCase() === wanted)
 							.map((t) => t.position.start.offset);
@@ -230,28 +245,64 @@ export function batchRemoveTag(ctx: BatchOpsContext): void {
 							(li): [number, number] => [li.position.start.offset, li.position.end.offset]
 						);
 						let stale = false;
+						let mismatch = false;
 						await ctx.app.vault.process(file, (content) => {
 							// processFrontMatter below throws on YAML it can't parse; find
 							// that out now, before the body is written, so a note is never
 							// left half-edited (throwing here cancels this write too).
 							const fm = /^\uFEFF?---\r?\n([\s\S]*?)\r?\n---[ \t]*(?:\r?\n|$)/.exec(content);
 							if (fm) parseYaml(fm[1]);
-							const out =
-								cacheMatchesFile(ctx.app, file) === false
-									? null
-									: removeTagAtOffsets(content, cleaned, offsets, cacheEnd, listRanges);
-							if (out === null) stale = true;
-							return out ?? content;
+							// Still the same cache, for the same file version? (Obsidian may
+							// have re-read the note while this write was queued.)
+							const stampMatches = stamp !== undefined && stamp.mtime === file.stat.mtime && stamp.size === file.stat.size;
+							const sameCache =
+								ctx.app.metadataCache.getFileCache(file) === cache && (stamp === undefined || stampMatches);
+							if (!sameCache) {
+								stale = true;
+								return content;
+							}
+							// Proven fresh: Obsidian's reading decides (the text-side code
+							// checks only exist to catch a stale cache).
+							const out = removeTagAtOffsets(content, cleaned, offsets, cacheEnd, listRanges, stampMatches);
+							if (out === null) {
+								if (stampMatches) mismatch = true;
+								else stale = true;
+								return content;
+							}
+							// Freshness unprovable (Obsidian didn't expose the cache's file
+							// version): a same-length edit could hide a tag the cache never
+							// saw. The text scan, used only to detect, must find none left.
+							if (!stampMatches && removeInlineTag(out, cleaned) !== out) {
+								mismatch = true;
+								return content;
+							}
+							bodyBefore = content;
+							bodyAfter = out;
+							return out;
 						});
+						if (mismatch) {
+							throw new Error(`${file.path}: its text doesn't match where Obsidian found the tag; the note was left alone.`);
+						}
 						if (!stale) break;
 						// The note changed under us: once more with the re-read cache.
 						if (attempt >= 1) throw new Error(`${file.path} kept changing; its body tags were left alone.`);
 					}
-					await ctx.app.fileManager.processFrontMatter(file, (fm: Record<string, unknown>) => {
-						const next = removeTagFromTags(fm.tags, cleaned);
-						if (next === null) delete fm.tags;
-						else fm.tags = next;
-					});
+					try {
+						await ctx.app.fileManager.processFrontMatter(file, (fm: Record<string, unknown>) => {
+							const next = removeTagFromTags(fm.tags, cleaned);
+							if (next === null) delete fm.tags;
+							else fm.tags = next;
+						});
+					} catch (err) {
+						// Don't leave the note half-edited: put the body back, unless it
+						// has been changed again since.
+						const before = bodyBefore;
+						const after = bodyAfter;
+						if (before !== null && after !== null && before !== after) {
+							await ctx.app.vault.process(file, (content) => (content === after ? before : content));
+						}
+						throw err;
+					}
 				},
 				"tag removed from"
 			);

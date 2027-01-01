@@ -181,6 +181,14 @@ assert.deepEqual(addTagToTags(["work"], "client"), ["work", "client"], "should a
 	assert.equal(removeInlineTag("$$\nx\n$$\nafter #t", "t"), "$$\nx\n$$\nafter", "math ends at its closer");
 	assert.ok(removeInlineTag("    $$\n\n```\n$$\n#t\n```", "t").includes("#t"), "an indented $$ is code, not a math opener");
 	assert.equal(removeInlineTag("$$ #t $$", "t"), "$$ #t $$", "one-line display math");
+	{
+		// A cache proven fresh is trusted where the text scan would hesitate.
+		const t = "Some text\n    #x more\n\nclean #x here\n";
+		const o = [t.indexOf("#x more"), t.indexOf("#x here")];
+		assert.equal(removeTagAtOffsets(t, "x", o, t.trimEnd().length, []), null, "unverified: refused");
+		assert.equal(removeTagAtOffsets(t, "x", o, t.trimEnd().length, [], true), "Some text\n    more\n\nclean here\n", "verified: Obsidian decides");
+		assert.equal(removeTagAtOffsets(t, "x", [o[0] + 1], t.trimEnd().length, [], true), null, "verified still checks the tag is there");
+	}
 	assert.ok(removeInlineTag("> $$\n```\n$$\n#t\n```", "t").includes("#t"), "a $$ block in a quote ends with the quote");
 	assert.equal(removeInlineTag("﻿---\ntitle: \"hello #t world\"\n---\nbody #t", "t"), "﻿---\ntitle: \"hello #t world\"\n---\nbody", "BOM frontmatter is frontmatter");
 	// Obsidian reads tags in %% comments (verified live), so the cache path removes them there.
