@@ -159,6 +159,22 @@ assert.deepEqual(addTagToTags(["work"], "client"), ["work", "client"], "should a
 	assert.equal(removeInlineTag("#t\n---\nSome text\n---\nmore", "t"), "\n---\nSome text\n---\nmore", "text scan: the emptied first line stays");
 	assert.equal(removeTagAtOffsets("#t\n---\nSome text\n---\nmore", "t", [0], 25), "\n---\nSome text\n---\nmore", "offsets: the same");
 	assert.equal(removeTagAtOffsets("#t\nbody", "t", [0], 7), "body", "a tag-only first line goes");
+	// A nested tag-only item with lines nested under it stays (dropping it would
+	// hand them to the parent).
+	const kids = "- parent\n  - #t\n    child\n- next";
+	assert.equal(removeTagAtOffsets(kids, "t", [13], kids.length, [[0, 8], [9, 25], [26, 32]]), kids, "offsets: children keep their item");
+	assert.equal(removeInlineTag(kids, "t"), kids, "text scan: the same");
+	const tabKids = "- a\n\t- #t\n\t\t- child\n- b";
+	assert.equal(removeTagAtOffsets(tabKids, "t", [7], tabKids.length, [[0, 3], [4, 19], [10, 19], [20, 23]]), tabKids, "tab-nested children too");
+	// A tag-only line opening a paragraph above an indented line stays (else
+	// that line would become an indented code block).
+	assert.equal(removeInlineTag("text\n\n#t\n    continued line", "t"), "text\n\n#t\n    continued line", "no new indented code");
+	// Text-scan fence and backtick caution.
+	assert.ok(removeInlineTag("- ```\n  code\n```\n#t text\n```", "t").includes("#t text"), "a column-0 fence ends the list item's fence and opens a new one");
+	assert.ok(removeInlineTag("press <kbd>x</kbd> then `run\n#t now` x `y`", "t").includes("#t now"), "a backtick opened on an HTML line");
+	// The text scan leaves a paragraph alone after inline HTML (it may run on).
+	assert.ok(removeInlineTag("text <code>\n#t\n</code>", "t").includes("#t"), "multi-line inline HTML");
+	assert.equal(removeInlineTag("a <br>\nb\n\nc #t", "t"), "a <br>\nb\n\nc", "…until the paragraph ends");
 	assert.equal(removeTagAtOffsets("x <code>a</code> #t", "t", [17], 19), "x <code>a</code>", "a line with inline HTML: Obsidian decides");
 	// Markup survives on both paths: headings, callout titles, emphasis, and no
 	// bare "-" left under a paragraph (that would make it a setext heading).

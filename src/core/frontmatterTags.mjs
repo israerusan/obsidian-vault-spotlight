@@ -111,11 +111,18 @@ function blockSignature(line) {
  * "#todo - call Bob" becoming a list item, or a bare "-" under a paragraph
  * turning that paragraph into a heading).
  */
-function settleLine(oldLine, newLine, prevLine) {
+function settleLine(oldLine, newLine, prevLine, nextLine) {
 	const bare = newLine.replace(/\r$/, "");
 	const oldSig = blockSignature(oldLine);
 	// Only the tag was there (with no list or task marker to keep as an item).
-	if (/^(?:[ \t]*>)*[ \t]*$/.test(bare) && !/[-*+1\]]/.test(oldSig.replace(/\[![^\]]*\]/g, ""))) return "drop";
+	if (/^(?:[ \t]*>)*[ \t]*$/.test(bare) && !/[-*+1\]]/.test(oldSig.replace(/\[![^\]]*\]/g, ""))) {
+		// Opening a paragraph whose next line is indented 4+ columns: without
+		// the tag that line would start an indented code block. Keep the tag.
+		const prevBlank = prevLine === undefined || prevLine.replace(/^(?:[ \t]*>)+/, "").trim() === "";
+		const nextInner = nextLine === undefined ? "" : nextLine.replace(/^(?:[ \t]*>)+/, "").replace(/\r$/, "");
+		if (prevBlank && nextInner.trim() !== "" && columns(nextInner.match(/^[ \t]*/)[0]) >= 4) return "keep";
+		return "drop";
+	}
 	if (blockSignature(newLine) !== oldSig) return "keep";
 	if (/^(?:[ \t]*>)*[ \t]*(?:-+|=+|[*+]|\d+[.)])[ \t]*$/.test(bare) && prevLine !== undefined) {
 		const prevInner = prevLine.replace(/^(?:[ \t]*>)+/, "");
@@ -128,7 +135,13 @@ function settleLine(oldLine, newLine, prevLine) {
 			// deeper: then it sits inside that item's text and would underline
 			// it into a heading. A child item holding only the tag goes.
 			const indent = columns(bare.replace(/^(?:[ \t]*>)+/, "").match(/^[ \t]*/)[0]);
-			if (indent > columns(prevItem[1])) return "drop";
+			if (indent > columns(prevItem[1])) {
+				// …unless lines nested under it follow: dropping it would hand them
+				// to the parent item. Then the tag stays.
+				const nextInner = nextLine === undefined ? "" : nextLine.replace(/^(?:[ \t]*>)+/, "").replace(/\r$/, "");
+				if (nextInner.trim() !== "" && columns(nextInner.match(/^[ \t]*/)[0]) > indent) return "keep";
+				return "drop";
+			}
 		}
 	}
 	return "edit";
@@ -194,7 +207,8 @@ export function removeTagAtOffsets(markdown, rawTag, offsets, cacheEnd, listRang
 		const next = text.slice(0, start) + tagReplacement(lead, m[1], text[end], lineBefore(text, start)) + text.slice(end);
 		const [ls, le] = lineAt(next, start);
 		const prevLine = ls === 0 ? undefined : lineBefore(next, ls - 1);
-		const verdict = settleLine(text.slice(os, oe), next.slice(ls, le), prevLine);
+		const nextLine = le < next.length ? next.slice(le + 1, lineAt(next, le + 1)[1]) : undefined;
+		const verdict = settleLine(text.slice(os, oe), next.slice(ls, le), prevLine, nextLine);
 		if (verdict === "keep") continue;
 		if (verdict === "edit") {
 			text = next;
@@ -232,6 +246,13 @@ function classifyLines(text) {
 	let fence = null;
 	let fenceDepth = 0;
 	let fenceIndent = 0;
+	let fenceInList = false;
+	// Lines the text scan skips can still open an inline code span that runs
+	// on into the next lines.
+	const skipped = (kind, raw) => {
+		if (splitCodeSpans(raw) === null) unsure = true;
+		kinds.push(kind);
+	};
 	// Set by an unmatched backtick: an inline code span may run on through the
 	// rest of the paragraph, until a blank line.
 	let unsure = false;
@@ -247,6 +268,11 @@ function classifyLines(text) {
 		const blank = inner.trim() === "";
 		if (blank) unsure = false;
 		if (fence && depth < fenceDepth) fence = null;
+		// A fence opened inside a list item ends with the item: a line indented
+		// less than the item's content leaves it (and is read afresh below).
+		if (fence && fenceInList && depth === fenceDepth && !blank && columns(inner.match(/^[ \t]*/)[0]) < fenceIndent) {
+			fence = null;
+		}
 		if (fence) {
 			// A closing fence may be indented up to 3 spaces past its opener.
 			const close = inner.match(/^([ \t]*)(`{3,}|~{3,})[ \t]*\r?$/);
@@ -264,14 +290,14 @@ function classifyLines(text) {
 		}
 		if (html) {
 			if (html === "blank" ? blank : html.test(inner)) html = null;
-			kinds.push("html");
+			skipped("html", rawLine);
 			continue;
 		}
 		// Indented 4+ columns before anything else (a "    > x" line is indented
 		// code, not a quote): an indented code block, or a deeper list level the
 		// text can't tell apart.
 		if (!blank && columns(line.match(/^[ \t]*/)[0]) >= 4) {
-			kinds.push("indent");
+			skipped("indent", rawLine);
 			continue;
 		}
 		// A fence can open after list markers too ("- ```", "> - ```"), with at
@@ -282,6 +308,7 @@ function classifyLines(text) {
 			fence = open[3];
 			fenceDepth = depth;
 			fenceIndent = columns(open[1]);
+			fenceInList = open[1].length > open[2].length;
 			unsure = false;
 			kinds.push("code");
 			continue;
@@ -292,17 +319,20 @@ function classifyLines(text) {
 			const raw = ["pre", "script", "style", "textarea"].includes(name) && !tagOpen[1];
 			html = raw ? new RegExp(`</${name}>`, "i") : "blank";
 			if (raw && html.test(inner.slice(inner.indexOf(">") + 1))) html = null;
-			kinds.push("html");
+			skipped("html", rawLine);
 			continue;
 		}
 		// Indented within a quote ("> " then 4+ columns): the same.
 		if (!blank && quote && columns(inner.match(/^[ \t]*/)[0]) >= 5) {
-			kinds.push("indent");
+			skipped("indent", rawLine);
 			continue;
 		}
 		// Inline HTML anywhere on the line (<code>, <kbd>, …) may hold code.
+		// An element opened here can run on over the next lines ("<code>\n…"),
+		// so the rest of the paragraph is left alone as well.
 		if (/<\/?[a-zA-Z][\w-]*(?:\s[^>]*)?>/.test(line)) {
-			kinds.push("html");
+			html = "blank";
+			skipped("html", rawLine);
 			continue;
 		}
 		if (unsure) {
@@ -394,7 +424,7 @@ export function removeInlineTag(markdown, rawTag) {
 		// The line above as the note will read: the nearest line not dropped.
 		let above = i - 1;
 		while (dropped.has(above)) above--;
-		const verdict = settleLine(lines[i], edited, above < 0 ? undefined : lines[above]);
+		const verdict = settleLine(lines[i], edited, above < 0 ? undefined : lines[above], lines[i + 1]);
 		if (verdict === "edit") lines[i] = edited;
 		else if (verdict === "drop") dropped.set(i, edited);
 	}

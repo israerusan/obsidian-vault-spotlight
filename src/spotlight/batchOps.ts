@@ -154,6 +154,21 @@ export function batchAddTag(ctx: BatchOpsContext): void {
 	}).open();
 }
 
+/**
+ * Whether Obsidian's metadata cache for `file` was built from the version on
+ * disk now: its record's mtime and size match the file's. Right after a write
+ * they differ until Obsidian re-parses. The record (metadataCache.fileCache)
+ * isn't public API, so when it's missing this returns undefined ("can't
+ * tell") and callers rely on their other staleness checks.
+ */
+function cacheMatchesFile(app: App, file: TFile): boolean | undefined {
+	const records = (app.metadataCache as unknown as { fileCache?: Record<string, { mtime?: unknown; size?: unknown }> })
+		.fileCache;
+	const record = records?.[file.path];
+	if (!record || typeof record.mtime !== "number" || typeof record.size !== "number") return undefined;
+	return record.mtime === file.stat.mtime && record.size === file.stat.size;
+}
+
 export function batchRemoveTag(ctx: BatchOpsContext): void {
 	const files = markdownFilesForBatch(ctx);
 	if (files.length === 0) {
@@ -197,7 +212,13 @@ export function batchRemoveTag(ctx: BatchOpsContext): void {
 						// half-edited (throwing here cancels this write too).
 						const fm = /^---\r?\n([\s\S]*?)\r?\n---[ \t]*(?:\r?\n|$)/.exec(content);
 						if (fm) parseYaml(fm[1]);
-						return removeTagAtOffsets(content, cleaned, offsets, cacheEnd, listRanges) ?? removeInlineTag(content, cleaned);
+						// The cache is only trusted for the exact file version it was
+						// built from; otherwise (or if that can't be told) cacheEnd and
+						// the per-offset checks still guard, and the text scan runs.
+						const trusted = cacheMatchesFile(ctx.app, file) === false ? null : offsets;
+						return (
+							removeTagAtOffsets(content, cleaned, trusted, cacheEnd, listRanges) ?? removeInlineTag(content, cleaned)
+						);
 					});
 					await ctx.app.fileManager.processFrontMatter(file, (fm: Record<string, unknown>) => {
 						const next = removeTagFromTags(fm.tags, cleaned);
