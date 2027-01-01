@@ -111,8 +111,12 @@ function blockSignature(line) {
  * "#todo - call Bob" becoming a list item, or a bare "-" under a paragraph
  * turning that paragraph into a heading).
  */
-function settleLine(oldLine, newLine, prevLine, nextLine) {
+function settleLine(oldLine, newLine, prevLine, following = []) {
 	const bare = newLine.replace(/\r$/, "");
+	const strip = (l) => l.replace(/^(?:[ \t]*>)+/, "").replace(/\r$/, "");
+	const nextLine = following[0];
+	// The next line with content, past blank lines (which a list item can hold).
+	const nextContent = following.find((l) => strip(l).trim() !== "");
 	const oldSig = blockSignature(oldLine);
 	// Only the tag was there (with no list or task marker to keep as an item).
 	if (/^(?:[ \t]*>)*[ \t]*$/.test(bare) && !/[-*+1\]]/.test(oldSig.replace(/\[![^\]]*\]/g, ""))) {
@@ -121,6 +125,10 @@ function settleLine(oldLine, newLine, prevLine, nextLine) {
 		const prevBlank = prevLine === undefined || prevLine.replace(/^(?:[ \t]*>)+/, "").trim() === "";
 		const nextInner = nextLine === undefined ? "" : nextLine.replace(/^(?:[ \t]*>)+/, "").replace(/\r$/, "");
 		if (prevBlank && nextInner.trim() !== "" && columns(nextInner.match(/^[ \t]*/)[0]) >= 4) return "keep";
+		// A quoted line whose next line continues the quote lazily (no ">" of
+		// its own): without this line's marker that text would leave the quote.
+		const quoteDepth = (l) => ((l.match(/^(?:[ \t]*>)+/) || [""])[0].match(/>/g) || []).length;
+		if (nextInner.trim() !== "" && quoteDepth(nextLine) < quoteDepth(oldLine)) return "keep";
 		return "drop";
 	}
 	if (blockSignature(newLine) !== oldSig) return "keep";
@@ -138,8 +146,8 @@ function settleLine(oldLine, newLine, prevLine, nextLine) {
 			if (indent > columns(prevItem[1])) {
 				// …unless lines nested under it follow: dropping it would hand them
 				// to the parent item. Then the tag stays.
-				const nextInner = nextLine === undefined ? "" : nextLine.replace(/^(?:[ \t]*>)+/, "").replace(/\r$/, "");
-				if (nextInner.trim() !== "" && columns(nextInner.match(/^[ \t]*/)[0]) > indent) return "keep";
+				const under = nextContent === undefined ? "" : strip(nextContent);
+				if (under !== "" && columns(under.match(/^[ \t]*/)[0]) > indent) return "keep";
 				return "drop";
 			}
 		}
@@ -207,8 +215,8 @@ export function removeTagAtOffsets(markdown, rawTag, offsets, cacheEnd, listRang
 		const next = text.slice(0, start) + tagReplacement(lead, m[1], text[end], lineBefore(text, start)) + text.slice(end);
 		const [ls, le] = lineAt(next, start);
 		const prevLine = ls === 0 ? undefined : lineBefore(next, ls - 1);
-		const nextLine = le < next.length ? next.slice(le + 1, lineAt(next, le + 1)[1]) : undefined;
-		const verdict = settleLine(text.slice(os, oe), next.slice(ls, le), prevLine, nextLine);
+		const following = le < next.length ? next.slice(le + 1).split("\n", 50) : [];
+		const verdict = settleLine(text.slice(os, oe), next.slice(ls, le), prevLine, following);
 		if (verdict === "keep") continue;
 		if (verdict === "edit") {
 			text = next;
@@ -424,7 +432,7 @@ export function removeInlineTag(markdown, rawTag) {
 		// The line above as the note will read: the nearest line not dropped.
 		let above = i - 1;
 		while (dropped.has(above)) above--;
-		const verdict = settleLine(lines[i], edited, above < 0 ? undefined : lines[above], lines[i + 1]);
+		const verdict = settleLine(lines[i], edited, above < 0 ? undefined : lines[above], lines.slice(i + 1, i + 51));
 		if (verdict === "edit") lines[i] = edited;
 		else if (verdict === "drop") dropped.set(i, edited);
 	}

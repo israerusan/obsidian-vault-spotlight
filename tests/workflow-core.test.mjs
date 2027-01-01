@@ -164,6 +164,14 @@ assert.deepEqual(addTagToTags(["work"], "client"), ["work", "client"], "should a
 	const kids = "- parent\n  - #t\n    child\n- next";
 	assert.equal(removeTagAtOffsets(kids, "t", [13], kids.length, [[0, 8], [9, 25], [26, 32]]), kids, "offsets: children keep their item");
 	assert.equal(removeInlineTag(kids, "t"), kids, "text scan: the same");
+	// A quoted tag-only line with a lazy continuation after it keeps the quote.
+	assert.equal(removeInlineTag("> #t\ncontinued", "t"), "> #t\ncontinued", "lazy quote continuation: tag stays");
+	assert.equal(removeTagAtOffsets("> #t\ncontinued", "t", [2], 14), "> #t\ncontinued", "…on the offsets path too");
+	assert.equal(removeInlineTag("> a\n> #t\n> b", "t"), "> a\n> b", "a quoted line with a quoted next line still goes");
+	// Children past a blank line count too.
+	const looseKids = "- parent\n  - #t\n\n    child\n- next";
+	assert.equal(removeInlineTag(looseKids, "t"), looseKids, "loose nested item keeps its tag");
+	assert.equal(removeTagAtOffsets(looseKids, "t", [13], looseKids.length, [[0, 8], [9, 25], [26, 32]]), looseKids, "…offsets path");
 	const tabKids = "- a\n\t- #t\n\t\t- child\n- b";
 	assert.equal(removeTagAtOffsets(tabKids, "t", [7], tabKids.length, [[0, 3], [4, 19], [10, 19], [20, 23]]), tabKids, "tab-nested children too");
 	// A tag-only line opening a paragraph above an indented line stays (else
