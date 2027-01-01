@@ -2,6 +2,7 @@ import { App, type CachedMetadata, Notice, TFile, normalizePath, parseYaml } fro
 import type VaultSpotlightPlugin from "../main";
 import { PromptModal } from "./PromptModal";
 import { itemFile, type ResultItem } from "./resultTypes";
+import { batchReason } from "../core/batchReason.mjs";
 import { addTagToTags, normalizeTag, removeInlineTag, removeTagAtOffsets, removeTagFromTags } from "../core/frontmatterTags.mjs";
 import { collectFileTags } from "../search/metadata";
 import { buildMocMarkdown, buildResultMarkdown } from "../core/resultMarkdown.mjs";
@@ -51,12 +52,13 @@ async function runBatch(
 	noun = "note"
 ): Promise<void> {
 	const outcomes = await Promise.allSettled(files.map((file) => op(file)));
-	const reasons = outcomes
-		.filter((o): o is PromiseRejectedResult => o.status === "rejected")
-		.map((o) => (o.reason instanceof Error ? o.reason.message : String(o.reason)));
+	const reasons: string[] = [];
+	outcomes.forEach((o, i) => {
+		if (o.status === "rejected") reasons.push(batchReason(files[i].path, o.reason));
+	});
 	const failed = reasons.length;
 	const ok = outcomes.length - failed;
-	// The first reason is shown (they are written for the user); all are logged.
+	// The first reason is shown (one line, with the note's path); all are logged.
 	notifyBatchSummary(verb, ok, failed, noun, reasons[0]);
 	if (failed > 0) {
 		console.error(`[VaultSpotlight] ${verb}: ${failed} of ${outcomes.length} file(s) failed.`, reasons);
@@ -258,7 +260,13 @@ export function batchRemoveTag(ctx: BatchOpsContext): void {
 							// that out now, before the body is written, so a note is never
 							// left half-edited (throwing here cancels this write too).
 							const fm = /^\uFEFF?---\r?\n([\s\S]*?)\r?\n---[ \t]*(?:\r?\n|$)/.exec(content);
-							if (fm) parseYaml(fm[1]);
+							if (fm) {
+								try {
+									parseYaml(fm[1]);
+								} catch {
+									throw new Error(`${file.path}: its properties (YAML) can't be read; the note was left alone.`);
+								}
+							}
 							// Still the same cache, for the same file version? (Obsidian may
 							// have re-read the note while this write was queued.)
 							const stampMatches = stamp !== undefined && stamp.mtime === file.stat.mtime && stamp.size === file.stat.size;
@@ -316,12 +324,12 @@ export function batchRemoveTag(ctx: BatchOpsContext): void {
 								});
 							} catch (rollbackErr) {
 								throw new Error(
-									`${file.path}: body tags were removed but the tags property couldn't be updated, and putting the body back failed too (${String(err)}; ${String(rollbackErr)})`
+									`${file.path}: body tags were removed but the tags property couldn't be updated, and putting the body back failed too (${batchReason(file.path, rollbackErr).slice(file.path.length + 2)})`
 								);
 							}
 							if (!restored) {
 								throw new Error(
-									`${file.path}: body tags were removed but the tags property couldn't be updated, and the note changed in between, so it wasn't rolled back (${String(err)})`
+									`${file.path}: body tags were removed but the tags property couldn't be updated, and the note changed in between, so it wasn't rolled back (${batchReason(file.path, err).slice(file.path.length + 2)})`
 								);
 							}
 						}
@@ -404,16 +412,18 @@ export function batchMoveFiles(ctx: BatchOpsContext): void {
 				// don't strand the rest, and report the total.
 				let moved = 0;
 				let failed = 0;
+				let firstReason: string | undefined;
 				for (const file of files) {
 					try {
 						await ctx.app.fileManager.renameFile(file, normalizePath(`${folder}/${file.name}`));
 						moved++;
 					} catch (err) {
 						failed++;
+						firstReason ??= batchReason(file.path, err);
 						console.error("[VaultSpotlight] move failed", file.path, err);
 					}
 				}
-				notifyBatchSummary("moved", moved, failed, "file");
+				notifyBatchSummary("moved", moved, failed, "file", firstReason);
 			})();
 		},
 	}).open();

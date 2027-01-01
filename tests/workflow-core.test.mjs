@@ -192,6 +192,21 @@ assert.deepEqual(addTagToTags(["work"], "client"), ["work", "client"], "should a
 		const q = "> #t\ncontinued";
 		assert.equal(removeTagAtOffsets(q, "t", [2], q.length, [], true, stats), q, "lazy quote line kept");
 		assert.equal(stats.kept, 1, "…and counted, so the batch can say so");
+		const { batchReason } = await import("../src/core/batchReason.mjs");
+		assert.equal(batchReason("a.md", new Error("boom")), "a.md: boom");
+		assert.equal(batchReason("a.md", new Error("a.md: already said")), "a.md: already said", "no double path");
+		assert.equal(
+			batchReason("a.md", new Error("YAMLException: bad indentation (3:1)\n\n 2 | secret: x\n---^")),
+			"a.md: bad indentation (3:1)",
+			"one line, no class name, no frontmatter excerpt"
+		);
+		assert.equal(
+			batchReason("a.md", new Error("EACCES: permission denied, open 'C:\\Users\\someone\\vault\\a.md'")),
+			"a.md: EACCES: permission denied, open '…'",
+			"no absolute path (it would show the account name)"
+		);
+		assert.equal(batchReason("a.md", { odd: 1 }), "a.md: unknown error", "never [object Object]");
+		assert.equal(batchReason("a.md", "x".repeat(300)).length, "a.md: ".length + 158, "capped");
 		const none = {};
 		removeTagAtOffsets("a #t b", "t", [2], 6, [], true, none);
 		assert.equal(none.kept, undefined, "a plain removal keeps nothing");
