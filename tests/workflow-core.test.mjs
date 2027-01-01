@@ -179,6 +179,7 @@ assert.deepEqual(addTagToTags(["work"], "client"), ["work", "client"], "should a
 	assert.ok(removeInlineTag("$$\n#t\n$$\n", "t").includes("#t"), "the text scan leaves $$ math alone");
 	assert.ok(removeInlineTag("%%\n#t\n%%\n", "t").includes("#t"), "…and %% comments");
 	assert.equal(removeInlineTag("$$\nx\n$$\nafter #t", "t"), "$$\nx\n$$\nafter", "math ends at its closer");
+	assert.ok(removeInlineTag("    $$\n\n```\n$$\n#t\n```", "t").includes("#t"), "an indented $$ is code, not a math opener");
 	// Obsidian reads tags in %% comments (verified live), so the cache path removes them there.
 	assert.equal(removeTagAtOffsets("%%\n#t x\n%%", "t", [3], 10), "%%\nx\n%%", "a %% comment tag Obsidian reported");
 	assert.equal(removeTagAtOffsets("$$\n#t x\n$$", "t", [3], 10), null, "a $$ offset is refused (Obsidian never reports one)");

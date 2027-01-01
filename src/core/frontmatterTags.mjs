@@ -315,12 +315,6 @@ function classifyLines(text) {
 			kinds.push(mathBlock === "$$" || inner.includes("$$") ? "code" : "html");
 			continue;
 		}
-		const delim = inner.match(/^[ \t]*(\$\$|%%)/);
-		if (delim && !inner.slice(inner.indexOf(delim[1]) + 2).includes(delim[1])) {
-			mathBlock = delim[1];
-			kinds.push(delim[1] === "$$" ? "code" : "html");
-			continue;
-		}
 		// Indented 4+ columns before anything else (a "    > x" line is indented
 		// code, not a quote): an indented code block, or a deeper list level the
 		// text can't tell apart.
@@ -339,6 +333,14 @@ function classifyLines(text) {
 			fenceInList = open[1].length > open[2].length;
 			unsure = false;
 			kinds.push("code");
+			continue;
+		}
+		// Only now (after the indent and fence checks: "    $$" is indented
+		// code) can a line open a $$ or %% block.
+		const delim = inner.match(/^[ \t]{0,3}(\$\$|%%)/);
+		if (delim && !inner.slice(inner.indexOf(delim[1]) + 2).includes(delim[1])) {
+			mathBlock = delim[1];
+			kinds.push(delim[1] === "$$" ? "code" : "html");
 			continue;
 		}
 		const tagOpen = inner.match(/^[ \t]{0,3}<(\/?)([a-zA-Z][\w-]*|!--)?/);
