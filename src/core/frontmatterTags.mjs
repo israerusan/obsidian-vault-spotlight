@@ -147,9 +147,11 @@ const lineAt = (text, index) => {
  * `cacheEnd` is where the cache's last section ends. Obsidian puts it at the
  * end of the text without its trailing blank lines, so a text whose length
  * doesn't fit it has changed since the cache was built (a stale cache could
- * otherwise point into code, or miss a tag typed since).
+ * otherwise point into code, or miss a tag typed since). `listRanges` are the
+ * cache's list items as [start, end) offsets: an offset on an indented line is
+ * trusted only inside one.
  */
-export function removeTagAtOffsets(markdown, rawTag, offsets, cacheEnd) {
+export function removeTagAtOffsets(markdown, rawTag, offsets, cacheEnd, listRanges = []) {
 	const tag = normalizeTag(rawTag);
 	let text = String(markdown ?? "");
 	if (!tag) return text;
@@ -169,7 +171,7 @@ export function removeTagAtOffsets(markdown, rawTag, offsets, cacheEnd) {
 		if (!Number.isInteger(off) || off < 0 || off >= text.length) return null;
 		at.lastIndex = off;
 		const m = at.exec(text);
-		if (!m || !offsetInProse(layout, off)) return null;
+		if (!m || !offsetInProse(layout, off, listRanges)) return null;
 		const prev = off > 0 ? text[off - 1] : "\n";
 		const isBreak = prev === "\n" || prev === "\r";
 		if (!isBreak && !/\s/.test(prev)) return null; // Obsidian never reports that
@@ -246,7 +248,14 @@ function classifyLines(text) {
 		}
 		if (html) {
 			if (html === "blank" ? blank : html.test(inner)) html = null;
-			kinds.push("skip");
+			kinds.push("html");
+			continue;
+		}
+		// Indented 4+ columns before anything else (a "    > x" line is indented
+		// code, not a quote): an indented code block, or a deeper list level the
+		// text can't tell apart.
+		if (!blank && columns(line.match(/^[ \t]*/)[0]) >= 4) {
+			kinds.push("indent");
 			continue;
 		}
 		// A fence can open after list markers too ("- ```", "> - ```"), with at
@@ -267,13 +276,17 @@ function classifyLines(text) {
 			const raw = ["pre", "script", "style", "textarea"].includes(name) && !tagOpen[1];
 			html = raw ? new RegExp(`</${name}>`, "i") : "blank";
 			if (raw && html.test(inner.slice(inner.indexOf(">") + 1))) html = null;
-			kinds.push("skip");
+			kinds.push("html");
 			continue;
 		}
-		// Indented 4+ spaces (or a tab): an indented code block, or a deeper list
-		// level the text can't tell apart.
-		if (/^(?: {4}|\t)/.test(inner) && !blank) {
-			kinds.push("skip");
+		// Indented within a quote ("> " then 4+ columns): the same.
+		if (!blank && quote && columns(inner.match(/^[ \t]*/)[0]) >= 5) {
+			kinds.push("indent");
+			continue;
+		}
+		// Inline HTML anywhere on the line (<code>, <kbd>, …) may hold code.
+		if (/<\/?[a-zA-Z][\w-]*(?:\s[^>]*)?>/.test(line)) {
+			kinds.push("html");
 			continue;
 		}
 		if (unsure) {
@@ -290,10 +303,12 @@ function classifyLines(text) {
 
 /**
  * Whether the character at `offset` is, as far as the text shows, in prose:
- * not frontmatter, not a fenced block, not inline code on its line. On an
- * "unsure" line (inline code may be open from above) it defers to the caller.
+ * not frontmatter, not a fenced block, not inline code on its line. Where the
+ * text alone can't tell ("unsure", "html") it defers to the cache; an indented
+ * line counts only inside a list item the cache knows (a nested item, not an
+ * indented code block a same-length edit could have put there).
  */
-function offsetInProse(layout, offset) {
+function offsetInProse(layout, offset, listRanges) {
 	let pos = layout.head.length;
 	if (offset < pos) return false;
 	for (let i = 0; i < layout.lines.length; i++) {
@@ -301,7 +316,8 @@ function offsetInProse(layout, offset) {
 		if (offset <= pos + len) {
 			const kind = layout.kinds[i];
 			if (kind === "code") return false;
-			if (kind === "unsure" || kind === "skip") return true;
+			if (kind === "unsure" || kind === "html") return true;
+			if (kind === "indent") return listRanges.some(([s, e]) => offset >= s && offset < e);
 			let col = offset - pos;
 			for (let p = 0; p < kind.length; p++) {
 				if (col < kind[p].length) return p % 2 === 0;

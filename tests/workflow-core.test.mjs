@@ -145,6 +145,10 @@ assert.deepEqual(addTagToTags(["work"], "client"), ["work", "client"], "should a
 	assert.equal(removeTagAtOffsets("`x\n #t\n`", "t", [4], 3), null, "stale: an offset now inside a wrapped code span");
 	assert.equal(removeTagAtOffsets("    #t", "t", [4], 2), null, "stale: an offset now inside indented code");
 	assert.equal(removeTagAtOffsets("plain", "t", [], 5), "plain", "fresh and no such tag: nothing to do");
+	// An indented line is trusted only inside a list item the cache knows.
+	assert.equal(removeTagAtOffsets("    #t", "t", [4], 6), null, "same-length edit into indented code: refused");
+	assert.equal(removeTagAtOffsets("- a\n\t- #t", "t", [7], 9, [[0, 3], [4, 9]]), "- a\n\t-", "a nested list item: removed");
+	assert.equal(removeTagAtOffsets("x <code>a</code> #t", "t", [17], 19), "x <code>a</code>", "a line with inline HTML: Obsidian decides");
 	// Markup survives on both paths: headings, callout titles, emphasis, and no
 	// bare "-" left under a paragraph (that would make it a setext heading).
 	const both = (input, offsets, expected, why) => {
@@ -194,6 +198,10 @@ assert.deepEqual(addTagToTags(["work"], "client"), ["work", "client"], "should a
 		"<pre>\n#t\n</pre>",
 		"<div>\n#t\n</div>",
 		"```\n\t```\n#t\n```",
+		"text\n\n    > #t\n",
+		"text <code> #t </code>",
+		"a <kbd>#t</kbd> b",
+		"> quote\n>     code #t",
 	]) {
 		const out = removeInlineTag(keep, "t");
 		assert.ok(out.includes("#t"), `code is kept: ${JSON.stringify(keep)} -> ${JSON.stringify(out)}`);

@@ -188,13 +188,16 @@ export function batchRemoveTag(ctx: BatchOpsContext): void {
 						: null;
 					const sections = cache?.sections ?? [];
 					const cacheEnd = sections.length > 0 ? sections[sections.length - 1].position.end.offset : undefined;
+					const listRanges = (cache?.listItems ?? []).map(
+						(li): [number, number] => [li.position.start.offset, li.position.end.offset]
+					);
 					await ctx.app.vault.process(file, (content) => {
 						// processFrontMatter below throws on YAML it can't parse; find that
 						// out now, before the body is written, so a note is never left
 						// half-edited (throwing here cancels this write too).
 						const fm = /^---\r?\n([\s\S]*?)\r?\n---[ \t]*(?:\r?\n|$)/.exec(content);
 						if (fm) parseYaml(fm[1]);
-						return removeTagAtOffsets(content, cleaned, offsets, cacheEnd) ?? removeInlineTag(content, cleaned);
+						return removeTagAtOffsets(content, cleaned, offsets, cacheEnd, listRanges) ?? removeInlineTag(content, cleaned);
 					});
 					await ctx.app.fileManager.processFrontMatter(file, (fm: Record<string, unknown>) => {
 						const next = removeTagFromTags(fm.tags, cleaned);
