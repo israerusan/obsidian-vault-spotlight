@@ -22,8 +22,9 @@ Claude reviewer) plus a walkthrough in a real vault.
   text inside the properties block.
 - **Batch remove tag only removes real tags.** It used to also delete the tag
   inside code blocks, inline code and quoted property values, and strip trailing
-  spaces (Markdown line breaks) from every line of the note. It now also removes
-  `#Work` when you remove `work`, and `#work,` keeps its comma.
+  spaces (Markdown line breaks) from every line of the note. Heading links such as
+  `[[#work]]` are left alone. It now also removes `#Work` when you remove `work`,
+  repeated tags (`#work #work`) all go, and `#work,` keeps its comma.
 - **Batch actions say exactly which notes they will change, and start empty.**
   With nothing checked, a batch action applies to every result, but the prompt
   only showed a count and came pre-filled ("Archive", "spotlight",
@@ -36,7 +37,10 @@ Claude reviewer) plus a walkthrough in a real vault.
   checks it.
 - **Multi-word content search no longer misses matches under ripgrep.** In a note
   with hundreds of lines containing only one of your words, the one line with all
-  of them could be cut off. Ripgrep now searches for the whole phrase group.
+  of them could be cut off. Ripgrep now asks for lines that contain every word
+  (for up to five words; longer searches still use the old method), and words
+  that overlap or repeat (`note notebook`, `the the`) match exactly as they do
+  without ripgrep.
 - **Long paragraphs are fully searchable.** Content search ignored everything past
   the 2,000th character of a line, so a word near the end of a long paragraph
   could not be found. The limit is now 20,000 characters, counted the same way by
@@ -45,6 +49,7 @@ Claude reviewer) plus a walkthrough in a real vault.
 - **Fast typing in content search is quicker on big vaults.** An older search could
   cancel a newer one's ripgrep run and show nothing, and each keystroke queued a
   full index scan behind the last. Obsolete searches now stop before they start.
+  Searches made through the `vaultSpotlight.search()` API always run.
 - **`-2^2` is -4**, as in Raycast, Spotlight, Google and Python. It was 4.
 - **Currency results say where the rate came from.** Without your own rates, the
   row now reads "built-in sample rates" instead of "your rates".
@@ -52,11 +57,12 @@ Claude reviewer) plus a walkthrough in a real vault.
   named after the filter text.
 - **A daily-note template that can't be read** no longer produces a blank daily
   note reported as a success. You get a notice, and a failed capture shows the
-  text you typed so it isn't lost.
+  text you typed so it isn't lost. Capturing into a daily note that already
+  exists doesn't need the template at all.
 - **"Save current setup as profile" is replaced** by "Save this search as a
   workflow". Profiles saved the old way couldn't be seen or deleted in settings;
-  they are now moved into your workflows, and Browse no longer lists the same saved
-  search twice.
+  they are now moved into your workflows (Pro), and Browse no longer lists the
+  same saved search twice.
 - Empty states tell the truth: the symbols and headings modes no longer say "No
   notes in this vault yet" in a full vault, and an empty folder search no longer
   says to press Enter on a folder.

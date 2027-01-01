@@ -124,16 +124,21 @@ export class WorkerIndex {
 	/** True while a scan is running in the worker. */
 	private scanning = false;
 	/**
-	 * The newest search asked for while a scan was running. The worker scans
-	 * synchronously and can't be interrupted, so each debounced keystroke used to
-	 * queue another full-vault scan behind the last one; on a big vault the
-	 * current query waited behind obsolete ones (and could time out). Now only
-	 * the newest waiting request runs next, and any it replaces resolves [] (its
-	 * caller is already stale and discards the result).
+	 * Searches waiting for the running scan. The worker scans synchronously and
+	 * can't be interrupted, so each debounced keystroke used to queue another
+	 * full-vault scan behind the last; on a big vault the current query waited
+	 * behind obsolete ones (and could time out). Now a waiting search whose
+	 * caller has moved on (`isCurrent` false) is answered [] without a scan.
+	 * Searches without `isCurrent` (the public API) always run, in order.
 	 */
-	private queued: { run: () => void; resolve: (rows: WorkerIndexRow[]) => void; reject: (err: Error) => void } | null = null;
+	private queued: Array<{ run: () => void; isCurrent: () => boolean; resolve: (rows: WorkerIndexRow[]) => void; reject: (err: Error) => void }> = [];
 
-	async search(groups: string[][], limit: number, excluded: string[]): Promise<WorkerIndexRow[]> {
+	async search(
+		groups: string[][],
+		limit: number,
+		excluded: string[],
+		isCurrent: () => boolean = () => true
+	): Promise<WorkerIndexRow[]> {
 		await this.ensureBuilt();
 		return new Promise<WorkerIndexRow[]>((resolve, reject) => {
 			const run = (): void => this.scan(groups, limit, excluded, resolve, reject);
@@ -141,16 +146,20 @@ export class WorkerIndex {
 				run();
 				return;
 			}
-			this.queued?.resolve([]);
-			this.queued = { run, resolve, reject };
+			this.queued.push({ run, isCurrent, resolve, reject });
 		});
 	}
 
 	private scanDone(): void {
 		this.scanning = false;
-		const next = this.queued;
-		this.queued = null;
-		next?.run();
+		while (this.queued.length > 0) {
+			const next = this.queued.shift()!;
+			if (next.isCurrent()) {
+				next.run();
+				return;
+			}
+			next.resolve([]);
+		}
 	}
 
 	private scan(
@@ -238,8 +247,8 @@ export class WorkerIndex {
 		// Drop the queued request first: rejecting an in-flight one runs
 		// scanDone(), which would otherwise start the queued scan on a dead worker.
 		const queued = this.queued;
-		this.queued = null;
-		queued?.reject(error);
+		this.queued = [];
+		for (const entry of queued) entry.reject(error);
 		const entries = Array.from(this.pending.values());
 		this.pending.clear();
 		for (const entry of entries) entry.reject(error);

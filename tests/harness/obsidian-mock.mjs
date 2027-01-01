@@ -288,6 +288,27 @@ export class Component {
 }
 
 export class MarkdownView {}
+/**
+ * Minimal Plugin base so tests can drive the real main.ts settings code. Like
+ * Obsidian, loadData resolves undefined for anything unreadable and saveData
+ * never rejects — the behaviour main.ts must not rely on.
+ */
+export class Plugin extends Component {
+	constructor(app, manifest) {
+		super();
+		this.app = app;
+		this.manifest = manifest;
+	}
+	async loadData() {
+		return undefined;
+	}
+	async saveData() {}
+	addCommand() {}
+	addRibbonIcon() {}
+	addSettingTab() {}
+	registerObsidianProtocolHandler() {}
+}
+
 export class PluginSettingTab {
 	constructor(app, plugin) {
 		this.app = app;

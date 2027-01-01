@@ -504,7 +504,7 @@ export class ModeController {
 			this.plugin.trackRecent(file.path);
 		} catch (err) {
 			console.error("[VaultSpotlight] create note failed", err);
-			new Notice("Vault Spotlight: could not create note.");
+			new Notice(`Vault Spotlight: could not create the note: ${(err instanceof Error ? err.message : String(err))}`);
 		}
 	}
 

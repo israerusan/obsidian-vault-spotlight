@@ -18,6 +18,8 @@ export async function buildHarness() {
 		target: "es2020",
 		alias: { obsidian: path.join(__dirname, "obsidian-mock.mjs") },
 		logLevel: "silent",
+		// main.ts pulls in tweetnacl, which require()s crypto: give the ESM bundle a require.
+		banner: { js: "import { createRequire as __vsCreateRequire } from 'node:module'; const require = __vsCreateRequire(import.meta.url);" },
 	});
 	return outfile;
 }

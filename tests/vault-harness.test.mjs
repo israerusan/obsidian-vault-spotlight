@@ -362,6 +362,12 @@ if (rgInstalled) {
 		// 7,000 CJK characters (21,000 UTF-8 bytes) then a word: inside the 20,000
 		// CHARACTER cap, past a 20,000 BYTE one. Both engines must find and show it.
 		fs.writeFileSync(path.join(lateDir, "Cjk.md"), `${"漢".repeat(7000)} cjkneedle\n`);
+		fs.writeFileSync(path.join(lateDir, "Overlap.md"), "a foobar line\nplain\n");
+		fs.writeFileSync(
+			path.join(lateDir, "Five.md"),
+			`${Array.from({ length: 600 }, (_, i) => `quintessential ${i}`).join("\n")}\nalpha beta gamma delta quintessential\n`
+		);
+		// The vault is loaded from disk here, so every fixture is written above.
 		const lateRg = new ContentSearcher(loadVaultApp(lateDir).app, "rg");
 		const late = await lateRg.search("gadget sprocketlong", { useRipgrep: true, limit: 10 });
 		assert.ok(late.some((r) => r.engine === "ripgrep"), "late-match search ran through rg");
@@ -369,8 +375,23 @@ if (rgInstalled) {
 		assert.equal(late[0].line, 603, "…and it is the right line");
 		const reversed = await lateRg.search("sprocketlong gadget", { useRipgrep: true, limit: 10 });
 		assert.equal(reversed.length, 1, "word order in the query doesn't matter");
+		// Overlapping and repeated words: "foo oob" is in "foobar" (the fallback's
+		// includes() says so), and so is "foo foo". The first exact-regex version
+		// required separate occurrences and found neither.
+		for (const q of ["foo oob", "oob foo", "foo foo", "bar foobar"]) {
+			for (const useRipgrep of [true, false]) {
+				const hits = await lateRg.search(q, { useRipgrep, limit: 10 });
+				assert.deepEqual(hits.map((r) => `${r.file.path}:${r.line}`), ["Overlap.md:1"], `"${q}" matches the overlapping line (useRipgrep=${useRipgrep})`);
+			}
+		}
+		// Five words, one line with all of them after 600 lines holding only one.
+		const five = await lateRg.search("alpha beta gamma delta quintessential", { useRipgrep: true, limit: 10 });
+		assert.deepEqual(five.map((r) => r.line), [601], "a five-word match after 600 anchor-only lines is found");
 		const meta = await lateRg.search("c++ (beta)", { useRipgrep: true, limit: 10 });
 		assert.deepEqual(meta.map((r) => r.line), [1], "c++ and (beta) match literally under rg");
+		// If the regex escaping were wrong, rg would reject the pattern and the
+		// search would quietly fall back to the in-process index.
+		assert.ok(meta.every((r) => r.engine === "ripgrep"), "…through ripgrep's regex path, not a fallback");
 		const metaFallback = await lateRg.search("c++ (beta)", { useRipgrep: false, limit: 10 });
 		assert.deepEqual(metaFallback.map((r) => r.line), [1], "…same as the fallback");
 		for (const useRipgrep of [true, false]) {
@@ -388,15 +409,36 @@ if (rgInstalled) {
 		fs.rmSync(lateDir, { recursive: true, force: true });
 	}
 
-	// A superseded search must not kill a newer one's rg process: start A, then
-	// B before A reaches rg; B must still get its results.
+	// A superseded search must not go on to run ripgrep (where it would kill a
+	// newer search's process). A's canvas stage is held until B has finished;
+	// then A resumes. Before the fix A ran rg and returned its rows.
 	{
 		const slow = new ContentSearcher(app, "rg");
-		const a = slow.search("widget", { useRipgrep: true, includeCanvas: true, limit: 50 });
-		const b = slow.search("launch", { useRipgrep: true, includeCanvas: true, limit: 50 });
-		const [ra, rb] = await Promise.all([a, b]);
-		assert.deepEqual(ra, [], "the superseded search returns nothing");
-		assert.ok(rb.length > 0, "the newer search still gets its results");
+		const realCanvas = slow.canvas;
+		let releaseA;
+		const gateA = new Promise((r) => (releaseA = r));
+		let calls = 0;
+		slow.canvas = {
+			search: async (...args) => {
+				if (calls++ === 0) await gateA;
+				return realCanvas.search(...args);
+			},
+		};
+		// The modal's generation counter, as SearchController passes it.
+		let gen = 0;
+		const current = (g) => () => g === gen;
+		const a = slow.search("widget", { useRipgrep: true, includeCanvas: true, limit: 50, isCurrent: current(++gen) });
+		const rb = await slow.search("launch", { useRipgrep: true, includeCanvas: true, limit: 50, isCurrent: current(++gen) });
+		releaseA();
+		const ra = await a;
+		assert.ok(rb.length > 0, "the newer search gets its results");
+		assert.deepEqual(ra, [], "the superseded search stops instead of running rg");
+		// The public search() API passes no isCurrent: overlapping calls both answer.
+		const [x, y] = await Promise.all([
+			slow.search("widget", { useRipgrep: false, limit: 50 }),
+			slow.search("launch", { useRipgrep: false, limit: 50 }),
+		]);
+		assert.ok(x.length > 0 && y.length > 0, "overlapping API searches both get results");
 		slow.dispose();
 	}
 

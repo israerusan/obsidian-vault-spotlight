@@ -660,7 +660,9 @@ export default class VaultSpotlightPlugin extends Plugin {
 				...this.settings.searchProfiles.map((p) => p.id),
 				...this.settings.customSearches.map((c) => c.id),
 			]);
-			const orphans = normalizeSavedWorkflows(
+			// Pro only: legacy rows were Pro-only in Browse, so for a free user a
+			// fold would bring back entries they never saw (or deleted in 2.17).
+			const orphans = !this.settings.isPro ? [] : normalizeSavedWorkflows(
 				buildSavedWorkflows({
 					searchProfiles: this.settings.searchProfiles,
 					customSearches: this.settings.customSearches,

@@ -355,6 +355,9 @@ export class SearchController {
 					includeCanvas: isPro && includeCanvas,
 					includeBases: isPro && includeBases,
 					excludeFolders,
+					// Any later run (a keystroke, a cleared query, a mode switch) or
+					// closing the modal bumps searchGeneration and retires this one.
+					isCurrent: () => generation === this.searchGeneration,
 				});
 				if (generation !== this.searchGeneration) return;
 				this.items = buildContentItems(contentResults);

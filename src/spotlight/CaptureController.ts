@@ -167,8 +167,12 @@ export class CaptureController {
 			let file = this.app.vault.getAbstractFileByPath(path);
 			// A brand-new daily note gets the configured daily template so a capture
 			// doesn't land in a blank file where a templated note was expected.
-			const initial = item.target === "daily" ? await this.dailyTemplateContent(now) : "";
-			if (!(file instanceof TFile)) file = await this.app.vault.create(path, initial);
+			if (!(file instanceof TFile)) {
+				// Read only when creating: an unreadable template must not block a
+				// capture into a daily note that already exists.
+				const initial = item.target === "daily" ? await this.dailyTemplateContent(now) : "";
+				file = await this.app.vault.create(path, initial);
+			}
 			if (file instanceof TFile) {
 				// vault.process is an atomic read-modify-write, so a sync or another
 				// plugin writing the note between our read and write can't be clobbered

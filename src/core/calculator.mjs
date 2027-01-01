@@ -366,8 +366,8 @@ export function evaluateExpression(rawInput, options = {}) {
 }
 
 /**
- * Parse a "USD=1\nEUR=0.92" settings block into a rates map, folded over the
- * defaults. Malformed lines are skipped.
+ * The currency codes a settings block defines itself (lowercase); the rest of
+ * a conversion's rates are the built-in samples.
  *
  * @param {string} raw
  */
@@ -381,6 +381,12 @@ export function userCurrencyCodes(raw) {
 	return codes;
 }
 
+/**
+ * Parse a "USD=1\nEUR=0.92" settings block into a rates map, folded over the
+ * defaults. Malformed lines are skipped.
+ *
+ * @param {string} raw
+ */
 export function parseCurrencyRates(raw) {
 	const rates = { ...DEFAULT_CURRENCY_RATES };
 	if (typeof raw !== "string") return rates;

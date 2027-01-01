@@ -135,8 +135,22 @@ const press = (modal, mods, key) => findKey(modal, mods, key).handler(new FakeEv
 	press(modal, ["Shift"], "Enter");
 	await settle();
 	assert.deepEqual(app.createdFiles ?? [], [], "J3b: no note is created from the palette filter");
-	const saveIdx = modal.items.findIndex((it) => it.kind === "action" && it.action.id === "save-profile");
-	assert.equal(saveIdx, -1, "J3b: the legacy 'save as profile' action is gone");
+	modal.close();
+}
+// --- Journey 3c: the Pro palette offers "save as workflow", not the legacy
+// "save as profile" that wrote rows settings couldn't show or delete.
+{
+	const { app } = loadVaultApp(vaultDir);
+	const plugin = makeStubPlugin(app, { isPro: true });
+	const modal = new SpotlightModal(app, plugin, "roadmap", "files");
+	modal.open();
+	await settle();
+	modal.selectedIndex = 0;
+	press(modal, ["Mod"], "k");
+	await settle();
+	const ids = modal.items.filter((it) => it.kind === "action").map((it) => it.action.id);
+	assert.ok(ids.includes("save-workflow"), "J3c: the palette can save the search as a workflow");
+	assert.ok(!ids.includes("save-profile"), "J3c: the legacy 'save as profile' action is gone");
 	modal.close();
 }
 

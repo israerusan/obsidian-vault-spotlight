@@ -29,6 +29,9 @@ assert.ok(underLog.indexOf("- new entry") < underLog.indexOf("## Tasks"), "stays
 	const out = insertCapture(fmDoc, "new entry", { heading: "Log" });
 	assert.ok(out.startsWith("---\n# Log\n# Other\nstatus: active\n---\n"), "frontmatter is byte-for-byte intact");
 	assert.ok(out.endsWith("## Log\nnew entry\n"), "the capture goes under a new body heading");
+	// A fence opened inside a YAML block scalar must not hide the body heading.
+	const fenced = insertCapture("---\nnote: |\n  ```\n---\n# Log\nold\n", "new", { heading: "Log" });
+	assert.equal(fenced, "---\nnote: |\n  ```\n---\n# Log\nold\nnew\n", "a ``` in the frontmatter doesn't open a body fence");
 	const both = insertCapture("---\n# Log\n---\n# Log\nold\n", "new", { heading: "Log" });
 	assert.equal(both, "---\n# Log\n---\n# Log\nold\nnew\n", "a real body heading of the same name is used");
 }

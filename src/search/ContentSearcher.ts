@@ -91,6 +91,14 @@ export interface ContentSearchOptions {
 	includeBases?: boolean;
 	excludeFolders?: string[];
 	limit?: number;
+	/**
+	 * False once the CALLER no longer wants this result (the modal started a
+	 * newer search, cleared the query or closed). Checked before each engine
+	 * starts, so an obsolete search never runs ripgrep (which would kill the
+	 * newer search's process) or queues a worker scan. Callers that omit it (the
+	 * public search() API) always get their results.
+	 */
+	isCurrent?: () => boolean;
 }
 
 export class ContentSearcher {
@@ -137,18 +145,14 @@ export class ContentSearcher {
 		this.ripgrep = new RipgrepSearcher(this.app, command);
 	}
 
-	/** Bumped by every search; lets a superseded one stop before it starts an engine. */
-	private searchGen = 0;
-
 	async search(query: string, options: ContentSearchOptions): Promise<ContentSearchResult[]> {
 		if (!query.trim()) return [];
 		// An older query still awaiting the canvas/bases stage must not go on to
 		// start ripgrep — that would kill the NEWER query's rg process (the
 		// searcher runs one at a time) and leave the newer query empty — nor queue
-		// a full worker scan nobody will see. The modal discards stale results
-		// anyway, so a superseded search just returns [].
-		const gen = ++this.searchGen;
-		const isCurrent = (): boolean => gen === this.searchGen && !this.disposed;
+		// a full worker scan nobody will see. A superseded search returns [].
+		const callerWants = options.isCurrent;
+		const isCurrent = (): boolean => !this.disposed && (callerWants ? callerWants() : true);
 		// Positive int, else 40 — MUST match the worker's clamp (workerSource.mjs)
 		// so 0/negative/NaN can't throw (results.length = -1) or differ by engine.
 		const limit = Math.max(1, Math.floor(options.limit ?? 40)) || 40;
@@ -185,7 +189,7 @@ export class ContentSearcher {
 			});
 		}
 		if (!isCurrent()) return [];
-		if (base === null) base = await this.searchVaultIndex(groups, limit, excluded);
+		if (base === null) base = await this.searchVaultIndex(groups, limit, excluded, isCurrent);
 
 		const results = extras.length === 0 ? base : this.mergeResults(base, extras, limit);
 		// Window + annotate in one place so every engine's rows display and
@@ -200,14 +204,15 @@ export class ContentSearcher {
 	private async searchVaultIndex(
 		groups: string[][],
 		limit: number,
-		excluded: string[]
+		excluded: string[],
+		isCurrent: () => boolean = () => true
 	): Promise<ContentSearchResult[]> {
 		// Preferred path: the index lives in a web worker, so the per-keystroke
 		// scan (and the retained vault text) stays off the main thread.
 		const worker = this.getWorkerIndex();
 		if (worker) {
 			try {
-				const rows = await worker.search(groups, limit, excluded);
+				const rows = await worker.search(groups, limit, excluded, isCurrent);
 				// A scan came back: the worker is alive and responsive, so clear the
 				// timeout streak.
 				this.workerTimeouts = 0;

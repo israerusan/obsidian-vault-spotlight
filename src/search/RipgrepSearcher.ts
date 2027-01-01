@@ -66,7 +66,7 @@ export function escapeRegex(word: string): string {
 	return word.replace(/[\\.+*?()|[\]{}^$#&\-~]/g, "\\$&");
 }
 
-/** Every ordering of `items` (callers keep it to 3 items: at most 6 orders). */
+/** Every ordering of `items`. */
 function permutations<T>(items: T[]): T[][] {
 	if (items.length <= 1) return [items];
 	const out: T[][] = [];
@@ -74,6 +74,52 @@ function permutations<T>(items: T[]): T[][] {
 		for (const rest of permutations([...items.slice(0, i), ...items.slice(i + 1)])) out.push([item, ...rest]);
 	});
 	return out;
+}
+
+/** Largest group spelled out as a regex; 5 words = 120 orders. */
+const MAX_EXACT_WORDS = 5;
+/** Bound on alternatives in one group's regex (overlaps multiply them). */
+const MAX_EXACT_ALTERNATIVES = 2000;
+
+/**
+ * A ripgrep (Rust) regex matching exactly the lines that contain every word of
+ * `words` as a substring, case-insensitively — the fallback's
+ * `words.every((w) => line.includes(w))` — or null when the group is too big.
+ *
+ * Rust regex has no lookahead, so the AND is spelled out. Sort one line's word
+ * occurrences by start position: each next one either starts after the text
+ * covered so far (`.*` between them), lies inside it, or overlaps its end
+ * ("foo" + "oob" -> "foob"). Enumerating every order with those three cases
+ * gives literal segments joined by `.*`, one alternative per shape: "foo oob"
+ * is `foo.*oob|foob|oob.*foo`, and "foo foo" is `foo`, so overlapping and
+ * repeated words match like the fallback.
+ */
+export function groupPattern(words: string[]): string | null {
+	const tokens = Array.from(new Set(words.map((w) => w.toLowerCase()).filter(Boolean)));
+	if (tokens.length === 0 || tokens.length > MAX_EXACT_WORDS) return null;
+	const shapes = new Map<string, string[]>();
+	for (const order of permutations(tokens)) {
+		let partial: string[][] = [[order[0]]];
+		for (const word of order.slice(1)) {
+			const next: string[][] = [];
+			for (const segs of partial) {
+				const last = segs[segs.length - 1];
+				// After what's covered so far.
+				next.push([...segs, word]);
+				// Inside it.
+				if (last.includes(word)) next.push(segs);
+				// Overlapping its end by k characters.
+				for (let k = Math.min(last.length, word.length) - 1; k >= 1; k--) {
+					if (last.endsWith(word.slice(0, k))) next.push([...segs.slice(0, -1), last + word.slice(k)]);
+				}
+			}
+			partial = next;
+			if (partial.length > MAX_EXACT_ALTERNATIVES) return null;
+		}
+		for (const segs of partial) shapes.set(segs.join("\u0000"), segs);
+		if (shapes.size > MAX_EXACT_ALTERNATIVES) return null;
+	}
+	return Array.from(shapes.values(), (segs) => segs.map(escapeRegex).join(".*")).join("|");
 }
 
 export class RipgrepSearcher {
@@ -162,16 +208,15 @@ export class RipgrepSearcher {
 		// below, since rg's default regex engine can't express unordered "contains
 		// all" per group.
 		const anchors = Array.from(new Set(groups.map((g) => g.reduce((a, b) => (b.length >= a.length ? b : a)))));
-		// Exact mode: when every group has at most 3 words, ask rg for the group
-		// itself — every word order as a regex alternation ("a.*b|b.*a"; 3 words
-		// = 6 orders). Then each line rg emits already satisfies a group, so the
+		// Exact mode: ask rg for lines that contain EVERY word of a group (see
+		// groupPattern), so each line rg emits already satisfies the query and the
 		// per-file cap can't fill up with anchor-only lines and hide the one line
 		// that has all the words (which the anchor + post-filter approach below
-		// did in a file with 500+ lines holding only the longest word).
-		const exact = groups.every((g) => g.length <= 3);
-		const patterns = exact
-			? groups.map((g) => permutations(g.map(escapeRegex)).map((order) => order.join(".*")).join("|"))
-			: anchors;
+		// did in a file with 500+ lines holding only the longest word). Groups too
+		// big to spell out (over 5 words) fall back to that approach.
+		const groupPatterns = groups.map(groupPattern);
+		const exact = groupPatterns.every((p): p is string => p !== null);
+		const patterns = exact ? groupPatterns : anchors;
 		// Post-filtering is needed whenever a single anchor per line can't prove the
 		// whole query: multiple OR groups (a line matching anchor A might not satisfy
 		// group A's other tokens) or any group with more than one token.
@@ -206,7 +251,14 @@ export class RipgrepSearcher {
 			// meaning a file would need more anchor hits than the fallback ever
 			// considers before rg could return fewer results. maxBuffer overflow is
 			// handled gracefully downstream.
-			needsPostFilter && !exact ? String(Math.max(options.limit * 10, 500)) : String(options.limit),
+			// In exact mode a few extra lines per file cover matches parseOutput
+			// discards (past the MAX_INDEXED_LINE_LEN character cut), so those
+			// can't use up the cap before a real match further down the file.
+			exact
+				? String(options.limit + 50)
+				: needsPostFilter
+					? String(Math.max(options.limit * 10, 500))
+					: String(options.limit),
 			// Cap line length so a minified/one-line file can't blow maxBuffer.
 			// `--max-columns-preview` still prints a usable prefix of an over-long line
 			// instead of an "omitted" notice, so the AND filter and snippet below see

@@ -45,6 +45,7 @@ assert.ok(removeInlineTag("See #clients list", "client").includes("#clients"), "
 		"```",
 		"keep `#client` in code",
 		"(#client) end #client",
+		"Go to [[#client]], [[#client|alias]] or [intro](#client).",
 	].join("\n");
 	const out = removeInlineTag(note, "client").split("\n");
 	assert.equal(out[1], 'title: "#client meeting"', "frontmatter text is untouched");
@@ -52,8 +53,14 @@ assert.ok(removeInlineTag("See #clients list", "client").includes("#clients"), "
 	assert.equal(out[4], "hard break here  ", "a Markdown hard break on another line survives");
 	assert.equal(out[6], "#client", "fenced code is untouched");
 	assert.equal(out[8], "keep `#client` in code", "inline code is untouched");
-	assert.equal(out[9], "() end", "tags in parentheses and at the end of a line go");
+	assert.equal(out[9], "(#client) end", "a tag at the end of a line goes; text glued to ( is not a tag");
+	assert.equal(out[10], "Go to [[#client]], [[#client|alias]] or [intro](#client).", "heading links and anchors are untouched");
 	assert.equal(removeInlineTag("#client first", "client"), "first", "a tag at the start of a line goes with its space");
+	assert.equal(removeInlineTag("#client #client x #Client", "client"), "x", "back-to-back tags all go");
+	assert.equal(removeInlineTag("a #client b  ", "client"), "a b  ", "a hard break on the edited line survives");
+	assert.equal(removeInlineTag("a #client  ", "client"), "a  ", "…also when the tag ends the line");
+	assert.equal(removeInlineTag("``code ` #client`` stays", "client"), "``code ` #client`` stays", "a double-backtick span holding a backtick is code");
+	assert.equal(removeInlineTag("a ` #client b", "client"), "a ` b", "an unclosed backtick is plain text");
 }
 
 const moc = buildMocMarkdown([

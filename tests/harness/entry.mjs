@@ -14,6 +14,8 @@ export { TFile } from "obsidian";
 // Modal-driving harness surface.
 export { SpotlightModal } from "../../src/spotlight/SpotlightModal";
 export { makeStubPlugin } from "./stub-plugin.mjs";
+// The real plugin class, for the settings load/save wiring tests.
+export { default as VaultSpotlightPlugin } from "../../src/main";
 export { Modal, FakeEvent, Notice } from "./obsidian-mock.mjs";
 import { harnessWindow } from "./obsidian-mock.mjs";
 

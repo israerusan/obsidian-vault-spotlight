@@ -238,7 +238,7 @@ export function batchMoveFiles(ctx: BatchOpsContext): void {
 					if (!ctx.app.vault.getAbstractFileByPath(folder)) await ctx.app.vault.createFolder(folder);
 				} catch (err) {
 					console.error("[VaultSpotlight] move: could not create target folder", err);
-					new Notice("Vault Spotlight: could not create the target folder.");
+					new Notice(`Vault Spotlight: could not create the folder "${folder}": ${(err instanceof Error ? err.message : String(err))}`);
 					return;
 				}
 				// Move files one at a time: fileManager.renameFile rewrites
@@ -307,7 +307,7 @@ export function appendLinksToActiveNote(ctx: BatchOpsContext): void {
 		.then(() => new Notice("Vault Spotlight: links appended."))
 		.catch((err) => {
 			console.error("[VaultSpotlight] append links failed", err);
-			new Notice("Vault Spotlight: append failed.");
+			new Notice(`Vault Spotlight: could not append the links: ${(err instanceof Error ? err.message : String(err))}`);
 		});
 }
 
@@ -331,7 +331,7 @@ async function createExportNote(ctx: BatchOpsContext, filename: string, note: st
 		new Notice(`Vault Spotlight: ${message}.`);
 	} catch (err) {
 		console.error("[VaultSpotlight] export failed", err);
-		new Notice("Vault Spotlight: export failed.");
+		new Notice(`Vault Spotlight: could not create the export note: ${(err instanceof Error ? err.message : String(err))}`);
 	}
 }
 
