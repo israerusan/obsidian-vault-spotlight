@@ -5,7 +5,7 @@ All notable changes to Vault Spotlight are documented here. This project follows
 
 ## [2.18.0] - 2026-12-31
 
-A hardening and polish pass: three rounds of outside review (Codex, Copilot and a
+A hardening and polish pass: repeated rounds of outside review (Codex, Copilot and a
 Claude reviewer) plus a walkthrough in a real vault.
 
 ### Fixed
