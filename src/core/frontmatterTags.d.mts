@@ -10,5 +10,7 @@ export function removeTagAtOffsets(
 	offsets: number[] | null,
 	cacheEnd?: number,
 	listRanges?: Array<[number, number]>,
-	cacheVerified?: boolean
+	cacheVerified?: boolean,
+	/** Filled in: `kept` counts tags left in place to preserve the note's structure. */
+	stats?: { kept?: number }
 ): string | null;

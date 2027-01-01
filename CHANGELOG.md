@@ -27,7 +27,11 @@ Claude reviewer) plus a walkthrough in a real vault.
   breaks) from every line of the note. Heading links such as `[[#work]]` are left
   alone. It also removes `#Work` when you remove `work`, repeated tags
   (`#work #work`) all go, and `#work,` keeps its comma. A tag followed directly
-  by an emoji or accent (`#work🔥`) is a different tag and stays.
+  by an emoji or accent (`#work🔥`) is a different tag and stays. A note you
+  edited a moment ago is handled once Obsidian has re-read it, never by
+  guesswork. A tag whose removal would reshape the note (turn the next line into
+  a code block, or end a quote or list early) is kept, and a notice says where.
+  If the tags property can't be updated, the note's body is put back.
 - **Batch actions say exactly which notes they will change, and start empty.**
   With nothing checked, a batch action applies to every result, but the prompt
   only showed a count and came pre-filled ("Archive", "spotlight",

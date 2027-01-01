@@ -188,6 +188,13 @@ assert.deepEqual(addTagToTags(["work"], "client"), ["work", "client"], "should a
 		assert.equal(removeTagAtOffsets(t, "x", o, t.trimEnd().length, []), null, "unverified: refused");
 		assert.equal(removeTagAtOffsets(t, "x", o, t.trimEnd().length, [], true), "Some text\n    more\n\nclean here\n", "verified: Obsidian decides");
 		assert.equal(removeTagAtOffsets(t, "x", [o[0] + 1], t.trimEnd().length, [], true), null, "verified still checks the tag is there");
+		const stats = {};
+		const q = "> #t\ncontinued";
+		assert.equal(removeTagAtOffsets(q, "t", [2], q.length, [], true, stats), q, "lazy quote line kept");
+		assert.equal(stats.kept, 1, "…and counted, so the batch can say so");
+		const none = {};
+		removeTagAtOffsets("a #t b", "t", [2], 6, [], true, none);
+		assert.equal(none.kept, undefined, "a plain removal keeps nothing");
 	}
 	assert.ok(removeInlineTag("> $$\n```\n$$\n#t\n```", "t").includes("#t"), "a $$ block in a quote ends with the quote");
 	assert.equal(removeInlineTag("﻿---\ntitle: \"hello #t world\"\n---\nbody #t", "t"), "﻿---\ntitle: \"hello #t world\"\n---\nbody", "BOM frontmatter is frontmatter");

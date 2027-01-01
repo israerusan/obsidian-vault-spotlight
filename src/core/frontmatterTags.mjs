@@ -193,7 +193,7 @@ const lineAt = (text, index) => {
  * describes exactly this text) those code checks are skipped: they exist only
  * to catch a stale cache, and Obsidian's reading is the one that counts.
  */
-export function removeTagAtOffsets(markdown, rawTag, offsets, cacheEnd, listRanges = [], cacheVerified = false) {
+export function removeTagAtOffsets(markdown, rawTag, offsets, cacheEnd, listRanges = [], cacheVerified = false, stats) {
 	const tag = normalizeTag(rawTag);
 	let text = String(markdown ?? "");
 	if (!tag) return text;
@@ -226,7 +226,11 @@ export function removeTagAtOffsets(markdown, rawTag, offsets, cacheEnd, listRang
 		const prevLine = ls === 0 ? undefined : lineBefore(next, ls - 1);
 		const following = le < next.length ? next.slice(le + 1).split("\n", 50) : [];
 		const verdict = settleLine(text.slice(os, oe), next.slice(ls, le), prevLine, following);
-		if (verdict === "keep") continue;
+		if (verdict === "keep") {
+			// Left in place: removing it would change the note's structure.
+			if (stats) stats.kept = (stats.kept ?? 0) + 1;
+			continue;
+		}
 		if (verdict === "edit") {
 			text = next;
 			continue;

@@ -216,6 +216,7 @@ export function batchRemoveTag(ctx: BatchOpsContext): void {
 		onSubmit: (raw) => {
 			const cleaned = normalizeTag(raw);
 			if (!cleaned) return;
+			let keptNotes = 0;
 			void runBatch(
 				files,
 				async (file) => {
@@ -228,6 +229,7 @@ export function batchRemoveTag(ctx: BatchOpsContext): void {
 					// text still doesn't match it, leave the note alone and count it
 					// as failed.
 					const wanted = cleaned.toLowerCase();
+					let keptHere = 0;
 					let bodyBefore: string | null = null;
 					let bodyAfter: string | null = null;
 					for (let attempt = 0; ; attempt++) {
@@ -263,7 +265,8 @@ export function batchRemoveTag(ctx: BatchOpsContext): void {
 							}
 							// Proven fresh: Obsidian's reading decides (the text-side code
 							// checks only exist to catch a stale cache).
-							const out = removeTagAtOffsets(content, cleaned, offsets, cacheEnd, listRanges, stampMatches);
+							const stats: { kept?: number } = {};
+							const out = removeTagAtOffsets(content, cleaned, offsets, cacheEnd, listRanges, stampMatches, stats);
 							if (out === null) {
 								if (stampMatches) mismatch = true;
 								else stale = true;
@@ -278,6 +281,7 @@ export function batchRemoveTag(ctx: BatchOpsContext): void {
 							}
 							bodyBefore = content;
 							bodyAfter = out;
+							keptHere = stats.kept ?? 0;
 							return out;
 						});
 						if (mismatch) {
@@ -299,13 +303,30 @@ export function batchRemoveTag(ctx: BatchOpsContext): void {
 						const before = bodyBefore;
 						const after = bodyAfter;
 						if (before !== null && after !== null && before !== after) {
-							await ctx.app.vault.process(file, (content) => (content === after ? before : content));
+							let restored = false;
+							await ctx.app.vault.process(file, (content) => {
+								restored = content === after;
+								return restored ? before : content;
+							});
+							if (!restored) {
+								throw new Error(
+									`${file.path}: body tags were removed but the tags property couldn't be updated, and the note changed in between, so it wasn't rolled back (${String(err)})`
+								);
+							}
 						}
 						throw err;
 					}
+					if (keptHere > 0) keptNotes++;
 				},
 				"tag removed from"
-			);
+			).then(() => {
+				// Said, not hidden: a tag left where removing it would reshape the note.
+				if (keptNotes > 0) {
+					new Notice(
+						`Vault Spotlight: #${cleaned} was kept in ${countLabel(keptNotes)}, where removing it would change the note's layout (a quote, list or code block). Remove those by hand.`
+					);
+				}
+			});
 		},
 	}).open();
 }
