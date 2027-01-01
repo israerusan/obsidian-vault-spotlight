@@ -79,18 +79,47 @@ const BLOCK_PREFIX =
 
 const lineBefore = (text, index) => text.slice(text.lastIndexOf("\n", index - 1) + 1, index);
 
+const MARKUP_TOKEN = /^[ \t]*(>|#{1,6}(?=[ \t]|$)|[-*+](?=[ \t]|$)|\d+[.)](?=[ \t]|$)|\[.\](?=[ \t]|$)|\[![^\]]*\][+-]?(?=[ \t]|$))/;
+
 /**
- * Whether an edited line may stand: a line left as a bare "-" (or "=" etc.)
- * right under a paragraph line would turn that paragraph into a heading
- * (a setext underline), so such an edit is skipped and the tag stays.
+ * The block markup a line starts with, as a comparable string: quote markers,
+ * heading level, list and task markers, a callout's [!type], and whether the
+ * rest is a fence or a thematic break ("---").
  */
-function editKeepsStructure(newLine, prevLine) {
-	if (!/^(?:[ \t]*>)*[ \t]*(?:-+|=+|[*+])[ \t]*\r?$/.test(newLine)) return true;
-	if (prevLine === undefined) return true;
-	const prevInner = prevLine.replace(/^(?:[ \t]*>)+/, "");
-	if (prevInner.trim() === "") return true;
-	// Under a list item a bare marker is just an empty item, not an underline.
-	return /^[ \t]*(?:[-*+]|\d+[.)])(?:[ \t]|$)/.test(prevInner);
+function blockSignature(line) {
+	let rest = line.replace(/\r$/, "");
+	const tokens = [];
+	for (let m = MARKUP_TOKEN.exec(rest); m; m = MARKUP_TOKEN.exec(rest)) {
+		tokens.push(m[1].replace(/^\d+/, "1").replace(/^\[.\]$/, "[ ]"));
+		rest = rest.slice(m[0].length);
+	}
+	if (/^[ \t]*(?:`{3,}|~{3,})/.test(rest)) tokens.push("fence");
+	else if (/^[ \t]*([-*_])(?:[ \t]*\1){2,}[ \t]*$/.test(rest)) tokens.push("rule");
+	return tokens.join(" ");
+}
+
+/**
+ * What to do with a line after a tag was cut from it, so the note keeps its
+ * structure: "edit" (use the new line), "drop" (the line held only the tag:
+ * remove it, or the empty line left behind would split its paragraph), or
+ * "keep" (leave the tag: the edit would change what the line is, e.g.
+ * "#todo - call Bob" becoming a list item, or a bare "-" under a paragraph
+ * turning that paragraph into a heading).
+ */
+function settleLine(oldLine, newLine, prevLine) {
+	const bare = newLine.replace(/\r$/, "");
+	const oldSig = blockSignature(oldLine);
+	// Only the tag was there (with no list or task marker to keep as an item).
+	if (/^(?:[ \t]*>)*[ \t]*$/.test(bare) && !/[-*+1\]]/.test(oldSig.replace(/\[![^\]]*\]/g, ""))) return "drop";
+	if (blockSignature(newLine) !== oldSig) return "keep";
+	if (/^(?:[ \t]*>)*[ \t]*(?:-+|=+|[*+]|\d+[.)])[ \t]*$/.test(bare) && prevLine !== undefined) {
+		const prevInner = prevLine.replace(/^(?:[ \t]*>)+/, "");
+		// Under a list item a bare marker is just an empty item; under a
+		// paragraph line it would be a setext underline, or an empty ordered item
+		// merging into that paragraph.
+		if (prevInner.trim() !== "" && !/^[ \t]*(?:[-*+]|\d+[.)])(?:[ \t]|$)/.test(prevInner)) return "keep";
+	}
+	return "edit";
 }
 
 /** The width of leading text in columns, a tab reaching the next multiple of 4 (CommonMark). */
@@ -147,11 +176,21 @@ export function removeTagAtOffsets(markdown, rawTag, offsets, cacheEnd) {
 		const lead = isBreak ? "" : prev;
 		const start = off - lead.length;
 		const end = off + m[0].length;
+		const [os, oe] = lineAt(text, off);
 		const next = text.slice(0, start) + tagReplacement(lead, m[1], text[end], lineBefore(text, start)) + text.slice(end);
 		const [ls, le] = lineAt(next, start);
 		const prevLine = ls === 0 ? undefined : lineBefore(next, ls - 1);
-		if (!editKeepsStructure(next.slice(ls, le), prevLine)) continue;
-		text = next;
+		const verdict = settleLine(text.slice(os, oe), next.slice(ls, le), prevLine);
+		if (verdict === "keep") continue;
+		if (verdict === "edit") {
+			text = next;
+			continue;
+		}
+		// "drop": the line goes with one line break (the one after it, or for the
+		// last line the one before it, with its \r).
+		if (le < next.length) text = next.slice(0, ls) + next.slice(le + 1);
+		else if (ls > 0) text = next.slice(0, next[ls - 2] === "\r" ? ls - 2 : ls - 1);
+		else text = "";
 	}
 	return text;
 }
@@ -181,7 +220,9 @@ function classifyLines(text) {
 	// An HTML block: until a blank line, or for <pre>/<script>/<style>/
 	// <textarea> until its closing tag.
 	let html = null;
-	for (const line of lines) {
+	for (const rawLine of lines) {
+		// CRLF notes: classify without the \r ("```bash\r" must still open a fence).
+		const line = rawLine.endsWith("\r") ? rawLine.slice(0, -1) : rawLine;
 		const quote = line.match(/^(?:[ \t]*>)+/);
 		const depth = quote ? (quote[0].match(/>/g) || []).length : 0;
 		const inner = quote ? line.slice(quote[0].length) : line;
@@ -239,7 +280,8 @@ function classifyLines(text) {
 			kinds.push("unsure");
 			continue;
 		}
-		const parts = splitCodeSpans(line);
+		// The raw line (with its \r): these parts are joined back into the note.
+		const parts = splitCodeSpans(rawLine);
 		if (parts === null) unsure = true;
 		kinds.push(parts === null ? "unsure" : parts);
 	}
@@ -293,6 +335,7 @@ export function removeInlineTag(markdown, rawTag) {
 	// "[[#client]]" and "[intro](#client)" are links to a heading, not tags.
 	const re = new RegExp(`(^|\\s)#${escapeRegExp(tag)}${TAG_END}([ \\t]*)`, "giu");
 	const { head, lines, kinds } = classifyLines(text);
+	const dropped = new Set();
 	for (let i = 0; i < lines.length; i++) {
 		const parts = kinds[i];
 		if (!Array.isArray(parts)) continue;
@@ -315,9 +358,15 @@ export function removeInlineTag(markdown, rawTag) {
 			} while (parts[p] !== before);
 		}
 		const edited = parts.join("");
-		if (editKeepsStructure(edited, i === 0 ? undefined : lines[i - 1])) lines[i] = edited;
+		if (edited === lines[i]) continue;
+		const verdict = settleLine(lines[i], edited, i === 0 ? undefined : lines[i - 1]);
+		if (verdict === "edit") lines[i] = edited;
+		else if (verdict === "drop") dropped.add(i);
 	}
-	return head + lines.join("\n");
+	const kept = lines.filter((_, i) => !dropped.has(i));
+	// Dropping the last line leaves the one before it ending in a stray \r.
+	if (dropped.has(lines.length - 1) && kept.length > 0) kept[kept.length - 1] = kept[kept.length - 1].replace(/\r$/, "");
+	return head + kept.join("\n");
 }
 
 /**

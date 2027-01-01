@@ -80,7 +80,7 @@ assert.ok(removeInlineTag("See #clients list", "client").includes("#clients"), "
 	assert.equal(removeInlineTag("> - ```\n>   #client\n>   ```\nout #client", "client"), "> - ```\n>   #client\n>   ```\nout", "a fence after a list marker");
 	assert.equal(removeInlineTag("- #client, d", "client"), "- , d", "the space after a list marker stays");
 	assert.equal(removeInlineTag("`code\n#client\ncode`", "client"), "`code\n#client\ncode`", "an inline code span wrapped over lines is code");
-	assert.equal(removeInlineTag("a\n#client\nb", "client"), "a\n\nb", "a tag alone on a line leaves the line (not a join)");
+	assert.equal(removeInlineTag("a\n#client\nb", "client"), "a\nb", "a line holding only the tag goes, so the paragraph stays whole");
 	// Obsidian's tag terminators: an emoji or accent mark makes a different tag.
 	for (const other of ["a #client🔥 b", "a #client\u0301 b", "a #clientx b"]) {
 		assert.equal(removeInlineTag(other, "client"), other, `a different tag is untouched: ${JSON.stringify(other)}`);
@@ -161,6 +161,27 @@ assert.deepEqual(addTagToTags(["work"], "client"), ["work", "client"], "should a
 	both("Title\n- #t", [8], "Title\n- #t", "no setext underline: the tag stays");
 	both("- a\n- #t", [6], "- a\n-", "under a list item a bare marker is just an empty item");
 	both("para\n\n- #t", [8], "para\n\n-", "after a blank line too");
+	// A line's block structure never changes: the tag stays instead.
+	both("#t - call Bob", [0], "#t - call Bob", "no new list item");
+	both("#t 2024. year", [0], "#t 2024. year", "no new ordered list");
+	both("#t > x", [0], "#t > x", "no new quote");
+	both("#t # x", [0], "#t # x", "no new heading");
+	both("a\n\n#t ---", [3], "a\n\n#t ---", "no new rule");
+	both("#t ```js", [0], "#t ```js", "no new fence");
+	both("- #t - x", [2], "- #t - x", "no new nested list");
+	both("text\n1. #t", [8], "text\n1. #t", "no empty ordered item merging into a paragraph");
+	both("#t notes", [0], "notes", "ordinary text after a line-start tag is fine");
+	// A line holding only the tag goes entirely, so its paragraph stays whole.
+	both("para\n#t\nmore", [5], "para\nmore", "the line goes");
+	both("para\r\n#t\r\nmore", [6], "para\r\nmore", "CRLF: the line goes with its \\r\\n");
+	both("para\r\n#t", [6], "para", "CRLF: the last line goes with the break before it");
+	both("> a\n> #t\n> b", [6], "> a\n> b", "a quoted line too");
+	both("- a\n- #t", [6], "- a\n-", "a list item stays (as an empty item)");
+	// CRLF fences are fences.
+	for (const keep of ["~~~\r\n#t in code\r\n~~~\r\n", "Notes\r\n\r\n```bash\r\necho hi\r\n\r\ngit commit #t\r\n```\r\n"]) {
+		assert.ok(removeInlineTag(keep, "t").includes("#t"), `CRLF code is kept: ${JSON.stringify(keep)}`);
+	}
+	assert.equal(removeTagAtOffsets("~~~\r\n#t in code\r\n~~~\r\n", "t", [5]), null, "a stale offset in CRLF code is refused");
 }
 
 // The text scan's caution: it never touches code it can't rule out.
