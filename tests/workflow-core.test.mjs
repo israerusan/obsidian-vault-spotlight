@@ -72,6 +72,13 @@ assert.ok(removeInlineTag("See #clients list", "client").includes("#clients"), "
 	assert.equal(removeInlineTag("a #client  \r\nb", "client"), "a  \r\nb", "a hard break on a CRLF line survives");
 	const callout = "> [!example]\n> ```bash\n> echo #client\n> ```\n> text #client";
 	assert.equal(removeInlineTag(callout, "client"), "> [!example]\n> ```bash\n> echo #client\n> ```\n> text", "code in a callout is untouched");
+	assert.equal(removeInlineTag("- unmatched ` mark\n- #client text ` end", "client"), "- unmatched ` mark\n- text ` end", "a code span doesn't reach across list items");
+	assert.equal(removeInlineTag("> ```\n> #client code\nOutside #client", "client"), "> ```\n> #client code\nOutside", "an unclosed fence in a callout ends with the callout");
+	assert.equal(removeInlineTag("> quote `x\nafter #client `", "client"), "> quote `x\nafter `", "a code span doesn't reach out of a blockquote");
+	assert.equal(removeInlineTag("> # Head #client\n> body", "client"), "> # Head\n> body", "a heading inside a callout is its own block");
+	assert.equal(removeInlineTag("- a ` b\n- `#client` c", "client"), "- a ` b\n- `#client` c", "real code in the next list item stays code");
+	assert.equal(removeInlineTag("- `a\n- #client `b", "client"), "- `a\n- `b", "a real tag after an unclosed backtick in the previous item goes");
+	assert.equal(removeInlineTag("| x ` | y |\n| `#client` | z |", "client"), "| x ` | y |\n| `#client` | z |", "table rows are separate blocks");
 	assert.equal(removeInlineTag("a\n#client, b", "client"), "a\n, b", "a wrapped line keeps its break");
 	assert.equal(removeInlineTag("x #client\r\ny", "client"), "x\r\ny", "CRLF line ends are kept");
 	assert.equal(removeInlineTag("# Title #client\ntext", "client"), "# Title\ntext", "a tag in a heading goes");

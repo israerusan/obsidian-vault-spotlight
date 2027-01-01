@@ -108,12 +108,19 @@ export function removeInlineTag(markdown, rawTag) {
 		if (para.length > 0) out.push(stripProse(para.join("\n")));
 		para = [];
 	};
+	// An open fence and the blockquote depth it opened at: a fence inside a
+	// callout ends with the callout, closed or not.
 	let fence = null;
+	let fenceDepth = 0;
+	let paraDepth = 0;
 	for (const line of text.slice(head.length).split("\n")) {
 		// A code block can sit inside a blockquote or callout ("> ```"): test the
-		// line without its ">" markers.
-		const inner = line.replace(/^(?:[ \t]*>)+/, "");
+		// line without its ">" markers, and track how deep in quotes it is.
+		const quote = line.match(/^(?:[ \t]*>)+/);
+		const depth = quote ? (quote[0].match(/>/g) || []).length : 0;
+		const inner = quote ? line.slice(quote[0].length) : line;
 		const marker = inner.match(/^\s*(`{3,}|~{3,})/);
+		if (fence && depth < fenceDepth) fence = null;
 		if (fence) {
 			if (marker && marker[1][0] === fence[0] && marker[1].length >= fence.length && /^\s*[`~]+\s*$/.test(inner)) fence = null;
 			out.push(line);
@@ -122,6 +129,7 @@ export function removeInlineTag(markdown, rawTag) {
 		if (marker) {
 			flush();
 			fence = marker[1];
+			fenceDepth = depth;
 			out.push(line);
 			continue;
 		}
@@ -130,11 +138,15 @@ export function removeInlineTag(markdown, rawTag) {
 			out.push(line);
 			continue;
 		}
-		if (/^#{1,6}\s/.test(line)) {
+		if (/^#{1,6}\s/.test(inner)) {
 			flush();
 			out.push(stripProse(line));
 			continue;
 		}
+		// A list item, a table row or a change of quote depth starts a new
+		// block, so a code span can't reach across it.
+		if (/^\s*(?:(?:[-*+]|\d+[.)])\s|\|)/.test(inner) || depth !== paraDepth) flush();
+		paraDepth = depth;
 		para.push(line);
 	}
 	flush();

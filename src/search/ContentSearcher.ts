@@ -234,7 +234,10 @@ export class ContentSearcher {
 				// Plugin unload rejects pending searches too — that's shutdown,
 				// not a worker failure; don't kick off a full-vault index build
 				// for a result nobody will see.
-				if (this.disposed || !isCurrent() || err instanceof WorkerSupersededError) return [];
+				// Superseded: the worker is fine, it just skipped an obsolete scan. A
+				// real failure or timeout on a stale search still counts below (and
+				// retires a dead worker); only the fallback scan is skipped when stale.
+				if (this.disposed || err instanceof WorkerSupersededError) return [];
 				if (err instanceof WorkerTimeoutError) {
 					// The worker was too slow to answer, but it's probably still
 					// alive (a GC/OS pause, or one legitimately heavy scan on a huge
