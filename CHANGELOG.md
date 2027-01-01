@@ -20,13 +20,14 @@ Claude reviewer) plus a walkthrough in a real vault.
 - **Quick capture can't break a note's properties.** Capturing under a heading
   whose name also appeared as a YAML comment in the frontmatter (`# Log`) put the
   text inside the properties block.
-- **Batch remove tag only removes real tags.** It used to also delete the tag
-  inside code blocks (including code in callouts), inline code and quoted property
-  values, and strip trailing
-  spaces (Markdown line breaks) from every line of the note. Heading links such as
-  `[[#work]]` are left alone. It now also removes `#Work` when you remove `work`,
-  repeated tags (`#work #work`) all go, and `#work,` keeps its comma. A tag
-  followed directly by an emoji or accent (`#work🔥`) is a different tag and stays.
+- **Batch remove tag only removes real tags.** It now removes exactly the tags
+  Obsidian itself recognizes in each note, at the places Obsidian found them. It
+  used to also delete the tag inside code blocks (including code in callouts),
+  inline code and quoted property values, and strip trailing spaces (Markdown line
+  breaks) from every line of the note. Heading links such as `[[#work]]` are left
+  alone. It also removes `#Work` when you remove `work`, repeated tags
+  (`#work #work`) all go, and `#work,` keeps its comma. A tag followed directly
+  by an emoji or accent (`#work🔥`) is a different tag and stays.
 - **Batch actions say exactly which notes they will change, and start empty.**
   With nothing checked, a batch action applies to every result, but the prompt
   only showed a count and came pre-filled ("Archive", "spotlight",

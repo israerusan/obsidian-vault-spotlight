@@ -2,7 +2,7 @@ import { App, Notice, TFile, normalizePath } from "obsidian";
 import type VaultSpotlightPlugin from "../main";
 import { PromptModal } from "./PromptModal";
 import { itemFile, type ResultItem } from "./resultTypes";
-import { addTagToTags, normalizeTag, removeInlineTag, removeTagFromTags } from "../core/frontmatterTags.mjs";
+import { addTagToTags, normalizeTag, removeInlineTag, removeTagAtOffsets, removeTagFromTags } from "../core/frontmatterTags.mjs";
 import { collectFileTags } from "../search/metadata";
 import { buildMocMarkdown, buildResultMarkdown } from "../core/resultMarkdown.mjs";
 
@@ -171,14 +171,25 @@ export function batchRemoveTag(ctx: BatchOpsContext): void {
 			void runBatch(
 				files,
 				async (file) => {
+					// Body tags first, while Obsidian's cache still describes the file
+					// (the frontmatter edit below shifts every offset). Remove exactly
+					// the occurrences Obsidian parsed as this tag, so code blocks,
+					// inline code and callouts are decided by Obsidian's own parser;
+					// if the cache and the text disagree (a stale cache), fall back
+					// to the cautious text scan.
+					const wanted = cleaned.toLowerCase();
+					const offsets = (ctx.app.metadataCache.getFileCache(file)?.tags ?? [])
+						.filter((t) => normalizeTag(t.tag).toLowerCase() === wanted)
+						.map((t) => t.position.start.offset);
+					await ctx.app.vault.process(
+						file,
+						(content) => removeTagAtOffsets(content, cleaned, offsets) ?? removeInlineTag(content, cleaned)
+					);
 					await ctx.app.fileManager.processFrontMatter(file, (fm: Record<string, unknown>) => {
 						const next = removeTagFromTags(fm.tags, cleaned);
 						if (next === null) delete fm.tags;
 						else fm.tags = next;
 					});
-					// Inline #tag occurrences in the body are plain text, not
-					// frontmatter — strip them with an atomic read-modify-write.
-					await ctx.app.vault.process(file, (content) => removeInlineTag(content, cleaned));
 				},
 				"tag removed from"
 			);

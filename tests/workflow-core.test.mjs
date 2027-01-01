@@ -1,6 +1,6 @@
 import assert from "assert";
 import { parseAdvancedQuery } from "../src/core/advancedQuery.mjs";
-import { addTagToTags, removeInlineTag, removeTagFromTags, tagsValueToList } from "../src/core/frontmatterTags.mjs";
+import { addTagToTags, removeInlineTag, removeTagAtOffsets, removeTagFromTags, tagsValueToList } from "../src/core/frontmatterTags.mjs";
 import { buildMocMarkdown } from "../src/core/resultMarkdown.mjs";
 
 const parsed = parseAdvancedQuery('"launch plan" -archive in:Projects name:roadmap tag:client prop:status=active modified:7d created:30d is:starred ext:md');
@@ -60,7 +60,25 @@ assert.ok(removeInlineTag("See #clients list", "client").includes("#clients"), "
 	assert.equal(removeInlineTag("a #client b  ", "client"), "a b  ", "a hard break on the edited line survives");
 	assert.equal(removeInlineTag("a #client  ", "client"), "a  ", "…also when the tag ends the line");
 	assert.equal(removeInlineTag("``code ` #client`` stays", "client"), "``code ` #client`` stays", "a double-backtick span holding a backtick is code");
-	assert.equal(removeInlineTag("a ` #client b", "client"), "a ` b", "an unclosed backtick is plain text");
+	// The text fallback is cautious: after an unmatched backtick (a code span
+	// may wrap onto later lines) the rest of the paragraph is left alone.
+	for (const keep of [
+		"a ` #client b",
+		"- unmatched ` mark\n- #client text ` end",
+		"> quote `x\nafter #client `",
+		"- `a\n- #client `b",
+		"> text `\n> # Heading #client\n> text `",
+		"> `a\n#client b`",
+		"text `a\n2. #client b`",
+		"x ` | y\n--|--\n`#client` | z",
+	]) {
+		assert.equal(removeInlineTag(keep, "client"), keep, `unsure, so kept: ${JSON.stringify(keep)}`);
+	}
+	assert.equal(removeInlineTag("a ` b\n\nc #client", "client"), "a ` b\n\nc", "a blank line ends the caution");
+	const doc = "```markdown\n> [!note]\n> ```js\n> x\n> ```\n#client example\n```\nreal #client";
+	assert.equal(removeInlineTag(doc, "client"), "```markdown\n> [!note]\n> ```js\n> x\n> ```\n#client example\n```\nreal", "a quoted fence inside a top-level code block is content");
+	assert.equal(removeInlineTag("> - ```\n>   #client\n>   ```\nout #client", "client"), "> - ```\n>   #client\n>   ```\nout", "a fence after a list marker");
+	assert.equal(removeInlineTag("- #client, d", "client"), "- , d", "the space after a list marker stays");
 	assert.equal(removeInlineTag("`code\n#client\ncode`", "client"), "`code\n#client\ncode`", "an inline code span wrapped over lines is code");
 	assert.equal(removeInlineTag("a\n#client\nb", "client"), "a\n\nb", "a tag alone on a line leaves the line (not a join)");
 	// Obsidian's tag terminators: an emoji or accent mark makes a different tag.
@@ -72,17 +90,15 @@ assert.ok(removeInlineTag("See #clients list", "client").includes("#clients"), "
 	assert.equal(removeInlineTag("a #client  \r\nb", "client"), "a  \r\nb", "a hard break on a CRLF line survives");
 	const callout = "> [!example]\n> ```bash\n> echo #client\n> ```\n> text #client";
 	assert.equal(removeInlineTag(callout, "client"), "> [!example]\n> ```bash\n> echo #client\n> ```\n> text", "code in a callout is untouched");
-	assert.equal(removeInlineTag("- unmatched ` mark\n- #client text ` end", "client"), "- unmatched ` mark\n- text ` end", "a code span doesn't reach across list items");
 	assert.equal(removeInlineTag("> ```\n> #client code\nOutside #client", "client"), "> ```\n> #client code\nOutside", "an unclosed fence in a callout ends with the callout");
-	assert.equal(removeInlineTag("> quote `x\nafter #client `", "client"), "> quote `x\nafter `", "a code span doesn't reach out of a blockquote");
 	assert.equal(removeInlineTag("> # Head #client\n> body", "client"), "> # Head\n> body", "a heading inside a callout is its own block");
 	assert.equal(removeInlineTag("- a ` b\n- `#client` c", "client"), "- a ` b\n- `#client` c", "real code in the next list item stays code");
-	assert.equal(removeInlineTag("- `a\n- #client `b", "client"), "- `a\n- `b", "a real tag after an unclosed backtick in the previous item goes");
 	assert.equal(removeInlineTag("| x ` | y |\n| `#client` | z |", "client"), "| x ` | y |\n| `#client` | z |", "table rows are separate blocks");
+	assert.equal(removeInlineTag("> ```\n> > ```\n> #client\n> ```\nout #client", "client"), "> ```\n> > ```\n> #client\n> ```\nout", "a deeper quoted fence line inside a callout's code is content");
 	assert.equal(removeInlineTag("a\n#client, b", "client"), "a\n, b", "a wrapped line keeps its break");
 	assert.equal(removeInlineTag("x #client\r\ny", "client"), "x\r\ny", "CRLF line ends are kept");
 	assert.equal(removeInlineTag("# Title #client\ntext", "client"), "# Title\ntext", "a tag in a heading goes");
-	assert.equal(removeInlineTag("`a\n\n#client b`", "client"), "`a\n\nb`", "a blank line ends a paragraph, so no span crosses it");
+	assert.equal(removeInlineTag("`a\n\n#client b", "client"), "`a\n\nb", "a blank line ends a paragraph, so no span crosses it");
 }
 
 const moc = buildMocMarkdown([
@@ -97,5 +113,26 @@ assert.deepEqual(addTagToTags(["client"], "client"), ["client"], "adding existin
 assert.deepEqual(addTagToTags(["Client"], "client"), ["Client"], "idempotence is case-insensitive");
 assert.deepEqual(addTagToTags(undefined, "client"), ["client"], "should create the tags list when missing");
 assert.deepEqual(addTagToTags(["work"], "client"), ["work", "client"], "should append new tags");
+
+// removeTagAtOffsets: the batch action's main path, at the offsets Obsidian's
+// metadata cache reports. This note and its offsets are what Obsidian 1.15
+// reported live (code in callouts, inline code, a span across list items,
+// [[#heading]] links and "#vsprobe🔥" are not tags, so they aren't listed).
+{
+	const note =
+		"---\ntags: [vsprobe]\n---\n> [!example]\n> ```bash\n> echo #vsprobe\n> ```\n> text #vsprobe\n\n- a ` b\n- `#vsprobe` c\n- #VSprobe, d\nsee #vsprobe's #vsprobe🔥 [[#vsprobe]] `x #vsprobe`";
+	assert.equal(
+		removeTagAtOffsets(note, "vsprobe", [76, 111, 127]),
+		"---\ntags: [vsprobe]\n---\n> [!example]\n> ```bash\n> echo #vsprobe\n> ```\n> text\n\n- a ` b\n- `#vsprobe` c\n- , d\nsee 's #vsprobe🔥 [[#vsprobe]] `x #vsprobe`",
+		"only the reported occurrences go"
+	);
+	assert.equal(removeTagAtOffsets("#a #a x", "a", [3, 0]), "x", "several offsets, any order");
+	assert.equal(removeTagAtOffsets("x #a  \r\ny", "a", [2]), "x  \r\ny", "a CRLF hard break survives");
+	assert.equal(removeTagAtOffsets("x #a", "a", []), "x #a", "no offsets, no change");
+	assert.equal(removeTagAtOffsets("x #ab", "a", [2]), null, "stale: a longer tag there now");
+	assert.equal(removeTagAtOffsets("x #a", "a", [9]), null, "stale: past the end");
+	assert.equal(removeTagAtOffsets("x#a", "a", [1]), null, "stale: not a tag boundary");
+	assert.equal(removeTagAtOffsets("hello #a", "a", [1]), null, "stale: text moved");
+}
 
 console.log("workflow core tests passed");
