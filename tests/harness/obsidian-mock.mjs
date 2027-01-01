@@ -97,6 +97,11 @@ export function setIcon(el, name) {
 	if (el?.setAttribute) el.setAttribute("data-icon", String(name));
 }
 
+// The real one parses YAML; the harness never feeds it frontmatter it must reject.
+export function parseYaml() {
+	return {};
+}
+
 export function normalizePath(p) {
 	return String(p).replace(/\\/g, "/").replace(/\/{2,}/g, "/").replace(/^\/+|\/+$/g, "");
 }

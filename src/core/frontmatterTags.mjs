@@ -62,30 +62,60 @@ function tagReplacement(lead, trail, after, linePrefix) {
 	// otherwise glue words together), and so does the space after a list or
 	// quote marker ("- #tag, b" -> "- , b", not "-, b", which is no list item).
 	if (trail === "") {
+		// The space after "##", "-", ">" or "[!note]" is what makes them markup.
 		if (BLOCK_PREFIX.test(linePrefix)) return lead;
-		return /^[,.;:!?)\]}]/.test(after) ? "" : lead;
+		// Before a closing emphasis marker the space must go too: "**a #tag**"
+		// -> "**a**", because "**a **" no longer renders as bold.
+		return /^[,.;:!?)\]}*_~=]/.test(after) ? "" : lead;
 	}
 	// "a #tag b" -> "a b"; "#tag b" -> "b".
 	return lead;
 }
 
-// Only block markup before the tag on its line: quote markers, a list bullet
-// or number, a task box.
-const BLOCK_PREFIX = /^(?:[ \t]*(?:>|[-*+](?=[ \t]|$)|\d+[.)](?=[ \t]|$)|\[.\](?=[ \t]|$)))*[ \t]*$/;
+// Only block markup before the tag on its line: quote markers, a heading's
+// "#" run, a list bullet or number, a task box, a callout's "[!type]".
+const BLOCK_PREFIX =
+	/^(?:[ \t]*(?:>|#{1,6}(?=[ \t]|$)|[-*+](?=[ \t]|$)|\d+[.)](?=[ \t]|$)|\[.\](?=[ \t]|$)|\[![^\]]*\][+-]?(?=[ \t]|$)))*[ \t]*$/;
 
 const lineBefore = (text, index) => text.slice(text.lastIndexOf("\n", index - 1) + 1, index);
 
 /**
+ * Whether an edited line may stand: a line left as a bare "-" (or "=" etc.)
+ * right under a paragraph line would turn that paragraph into a heading
+ * (a setext underline), so such an edit is skipped and the tag stays.
+ */
+function editKeepsStructure(newLine, prevLine) {
+	if (!/^(?:[ \t]*>)*[ \t]*(?:-+|=+|[*+])[ \t]*\r?$/.test(newLine)) return true;
+	if (prevLine === undefined) return true;
+	const prevInner = prevLine.replace(/^(?:[ \t]*>)+/, "");
+	if (prevInner.trim() === "") return true;
+	// Under a list item a bare marker is just an empty item, not an underline.
+	return /^[ \t]*(?:[-*+]|\d+[.)])(?:[ \t]|$)/.test(prevInner);
+}
+
+const lineAt = (text, index) => {
+	const start = text.lastIndexOf("\n", index - 1) + 1;
+	const end = text.indexOf("\n", index);
+	return [start, end === -1 ? text.length : end];
+};
+
+/**
  * Remove the tag at the given offsets: where Obsidian's metadata cache found
  * it, so code blocks, inline code, callouts and links are excluded by
- * Obsidian's own parser rather than a second one. Returns null when the text
- * doesn't match the offsets (the cache is stale), so the caller can fall back
- * to removeInlineTag instead of editing the wrong characters.
+ * Obsidian's own parser rather than a second one. Returns null, so the caller
+ * falls back to removeInlineTag instead of editing the wrong characters, when
+ * `offsets` is null (no cache for the file), or the text doesn't hold the tag
+ * at an offset, or holds it inside code by the text's own reading (either way
+ * the cache is stale).
  */
 export function removeTagAtOffsets(markdown, rawTag, offsets) {
 	const tag = normalizeTag(rawTag);
 	let text = String(markdown ?? "");
 	if (!tag) return text;
+	if (!Array.isArray(offsets)) return null; // no cache for this file
+	// A stale cache could point at `#tag` text that is now inside code: check
+	// each offset against the current text too, and bail out if it is.
+	const layout = classifyLines(text);
 	const at = new RegExp(`#${escapeRegExp(tag)}${TAG_END}([ \\t]*)`, "iuy");
 	// Right to left, so earlier offsets stay valid as text is cut.
 	const sorted = [...new Set(offsets)].sort((a, b) => b - a);
@@ -93,16 +123,136 @@ export function removeTagAtOffsets(markdown, rawTag, offsets) {
 		if (!Number.isInteger(off) || off < 0 || off >= text.length) return null;
 		at.lastIndex = off;
 		const m = at.exec(text);
-		if (!m) return null;
+		if (!m || !offsetInProse(layout, off)) return null;
 		const prev = off > 0 ? text[off - 1] : "\n";
 		const isBreak = prev === "\n" || prev === "\r";
 		if (!isBreak && !/\s/.test(prev)) return null; // Obsidian never reports that
 		const lead = isBreak ? "" : prev;
 		const start = off - lead.length;
 		const end = off + m[0].length;
-		text = text.slice(0, start) + tagReplacement(lead, m[1], text[end], lineBefore(text, start)) + text.slice(end);
+		const next = text.slice(0, start) + tagReplacement(lead, m[1], text[end], lineBefore(text, start)) + text.slice(end);
+		const [ls, le] = lineAt(next, start);
+		const prevLine = ls === 0 ? undefined : lineBefore(next, ls - 1);
+		if (!editKeepsStructure(next.slice(ls, le), prevLine)) continue;
+		text = next;
 	}
 	return text;
+}
+
+/**
+ * Read a note line by line the way both removal paths need it. Returns the
+ * frontmatter `head`, the body `lines`, and per line either "code" (a fence
+ * line or inside a fenced block), "skip" (an HTML block, or indented 4+
+ * spaces: indented code or a nested list the text can't tell apart),
+ * "unsure" (inline code may be open from an earlier line), or the
+ * [prose, code, prose, …] parts of the line.
+ */
+function classifyLines(text) {
+	const fm = text.match(FRONTMATTER);
+	const head = fm ? fm[0] : "";
+	const lines = text.slice(head.length).split("\n");
+	const kinds = [];
+	// An open fence and the blockquote depth it opened at: a fence inside a
+	// callout ends with the callout, closed or not, and only a line at that
+	// depth can close it ("> > ```" inside a callout's code is content).
+	let fence = null;
+	let fenceDepth = 0;
+	let fenceIndent = 0;
+	// Set by an unmatched backtick: an inline code span may run on through the
+	// rest of the paragraph, until a blank line.
+	let unsure = false;
+	// An HTML block: until a blank line, or for <pre>/<script>/<style>/
+	// <textarea> until its closing tag.
+	let html = null;
+	for (const line of lines) {
+		const quote = line.match(/^(?:[ \t]*>)+/);
+		const depth = quote ? (quote[0].match(/>/g) || []).length : 0;
+		const inner = quote ? line.slice(quote[0].length) : line;
+		const blank = inner.trim() === "";
+		if (blank) unsure = false;
+		if (fence && depth < fenceDepth) fence = null;
+		if (fence) {
+			// A closing fence may be indented up to 3 spaces past its opener.
+			const close = inner.match(/^([ \t]*)(`{3,}|~{3,})[ \t]*\r?$/);
+			if (
+				depth === fenceDepth &&
+				close &&
+				close[1].length <= fenceIndent + 3 &&
+				close[2][0] === fence[0] &&
+				close[2].length >= fence.length
+			) {
+				fence = null;
+			}
+			kinds.push("code");
+			continue;
+		}
+		if (html) {
+			if (html === "blank" ? blank : html.test(inner)) html = null;
+			kinds.push("skip");
+			continue;
+		}
+		// A fence can open after list markers too ("- ```", "> - ```"), with at
+		// most 3 spaces before it; a backtick fence's info string can't hold a
+		// backtick ("```x``` inline" is inline code, not a fence).
+		const open = inner.match(/^((?:[ \t]{0,3}(?:[-*+]|\d+[.)])(?=[ \t]))*[ \t]{0,3})(`{3,}|~{3,})(.*)$/);
+		if (open && !(open[2][0] === "`" && open[3].includes("`"))) {
+			fence = open[2];
+			fenceDepth = depth;
+			fenceIndent = open[1].length;
+			unsure = false;
+			kinds.push("code");
+			continue;
+		}
+		const tagOpen = inner.match(/^[ \t]{0,3}<(\/?)([a-zA-Z][\w-]*|!--)?/);
+		if (tagOpen) {
+			const name = (tagOpen[2] || "").toLowerCase();
+			const raw = ["pre", "script", "style", "textarea"].includes(name) && !tagOpen[1];
+			html = raw ? new RegExp(`</${name}>`, "i") : "blank";
+			if (raw && html.test(inner.slice(inner.indexOf(">") + 1))) html = null;
+			kinds.push("skip");
+			continue;
+		}
+		// Indented 4+ spaces (or a tab): an indented code block, or a deeper list
+		// level the text can't tell apart.
+		if (/^(?: {4}|\t)/.test(inner) && !blank) {
+			kinds.push("skip");
+			continue;
+		}
+		if (unsure) {
+			kinds.push("unsure");
+			continue;
+		}
+		const parts = splitCodeSpans(line);
+		if (parts === null) unsure = true;
+		kinds.push(parts === null ? "unsure" : parts);
+	}
+	return { head, lines, kinds };
+}
+
+/**
+ * Whether the character at `offset` is, as far as the text shows, in prose:
+ * not frontmatter, not a fenced block, not inline code on its line. On an
+ * "unsure" line (inline code may be open from above) it defers to the caller.
+ */
+function offsetInProse(layout, offset) {
+	let pos = layout.head.length;
+	if (offset < pos) return false;
+	for (let i = 0; i < layout.lines.length; i++) {
+		const len = layout.lines[i].length;
+		if (offset <= pos + len) {
+			const kind = layout.kinds[i];
+			if (kind === "code") return false;
+			if (kind === "unsure" || kind === "skip") return true;
+			let col = offset - pos;
+			for (let p = 0; p < kind.length; p++) {
+				if (col < kind[p].length) return p % 2 === 0;
+				col -= kind[p].length;
+			}
+			return true;
+		}
+		pos += len + 1;
+	}
+	return false;
 }
 
 /**
@@ -113,10 +263,10 @@ export function removeTagAtOffsets(markdown, rawTag, offsets) {
  * "#work/area" and "#work🔥" are different tags and stay). Left alone:
  * frontmatter (edited through processFrontMatter), fenced code blocks
  * (including inside callouts and list items), inline code, and, because an
- * inline code span can wrap over lines, every line with an unmatched
- * backtick. When unsure it keeps the tag: a missed tag is a nuisance, a
- * deleted word of code is damage. Lines without the tag come back byte for
- * byte (Markdown hard breaks survive).
+ * inline code span can wrap over lines, every line from an unmatched
+ * backtick to the end of its paragraph. When unsure it keeps the tag: a
+ * missed tag is a nuisance, a deleted word of code is damage. Lines without
+ * the tag come back byte for byte (Markdown hard breaks survive).
  */
 export function removeInlineTag(markdown, rawTag) {
 	const tag = normalizeTag(rawTag);
@@ -125,43 +275,10 @@ export function removeInlineTag(markdown, rawTag) {
 	// Only at the start of a line or after whitespace, as Obsidian reads tags:
 	// "[[#client]]" and "[intro](#client)" are links to a heading, not tags.
 	const re = new RegExp(`(^|\\s)#${escapeRegExp(tag)}${TAG_END}([ \\t]*)`, "giu");
-	const fm = text.match(FRONTMATTER);
-	const head = fm ? fm[0] : "";
-	const lines = text.slice(head.length).split("\n");
-	// An open fence and the blockquote depth it opened at: a fence inside a
-	// callout ends with the callout, closed or not, and only a line at that
-	// depth can close it ("> > ```" inside a callout's code is content).
-	let fence = null;
-	let fenceDepth = 0;
-	// Set by an unmatched backtick: an inline code span may run on through the
-	// rest of the paragraph, so nothing is touched until a blank line.
-	let unsure = false;
+	const { head, lines, kinds } = classifyLines(text);
 	for (let i = 0; i < lines.length; i++) {
-		const line = lines[i];
-		const quote = line.match(/^(?:[ \t]*>)+/);
-		const depth = quote ? (quote[0].match(/>/g) || []).length : 0;
-		const inner = quote ? line.slice(quote[0].length) : line;
-		if (inner.trim() === "") unsure = false;
-		if (fence && depth < fenceDepth) fence = null;
-		if (fence) {
-			const close = inner.match(/^\s*(`{3,}|~{3,})\s*$/);
-			if (depth === fenceDepth && close && close[1][0] === fence[0] && close[1].length >= fence.length) fence = null;
-			continue;
-		}
-		// A fence can open after list markers too ("- ```", "> - ```").
-		const open = inner.match(/^(?:\s*(?:[-*+]|\d+[.)])(?=\s))*\s*(`{3,}|~{3,})/);
-		if (open) {
-			fence = open[1];
-			fenceDepth = depth;
-			unsure = false;
-			continue;
-		}
-		if (unsure) continue;
-		const parts = splitCodeSpans(line);
-		if (parts === null) {
-			unsure = true;
-			continue;
-		}
+		const parts = kinds[i];
+		if (!Array.isArray(parts)) continue;
 		for (let p = 0; p < parts.length; p += 2) {
 			const last = p === parts.length - 1;
 			const strip = (segment) =>
@@ -180,7 +297,8 @@ export function removeInlineTag(markdown, rawTag) {
 				parts[p] = strip(parts[p]);
 			} while (parts[p] !== before);
 		}
-		lines[i] = parts.join("");
+		const edited = parts.join("");
+		if (editKeepsStructure(edited, i === 0 ? undefined : lines[i - 1])) lines[i] = edited;
 	}
 	return head + lines.join("\n");
 }
@@ -197,6 +315,12 @@ function splitCodeSpans(line) {
 	let prose = "";
 	let i = 0;
 	while (i < line.length) {
+		// A backslash-escaped backtick is a literal character, not a span.
+		if (line[i] === "\\") {
+			prose += line.slice(i, i + 2);
+			i += 2;
+			continue;
+		}
 		if (line[i] !== "`") {
 			prose += line[i++];
 			continue;

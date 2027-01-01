@@ -133,6 +133,45 @@ assert.deepEqual(addTagToTags(["work"], "client"), ["work", "client"], "should a
 	assert.equal(removeTagAtOffsets("x #a", "a", [9]), null, "stale: past the end");
 	assert.equal(removeTagAtOffsets("x#a", "a", [1]), null, "stale: not a tag boundary");
 	assert.equal(removeTagAtOffsets("hello #a", "a", [1]), null, "stale: text moved");
+	assert.equal(removeTagAtOffsets("`  #a`", "a", [3]), null, "stale: the offset is in inline code now");
+	assert.equal(removeTagAtOffsets("```\n #a\n```", "a", [5]), null, "stale: the offset is in a code block now");
+	assert.equal(removeTagAtOffsets("---\ntags: x\n---\n #a", "a", [1]), null, "stale: the offset is in frontmatter");
+	assert.equal(removeTagAtOffsets("hello #a", "a", null), null, "no cache: fall back");
+	// Markup survives on both paths: headings, callout titles, emphasis, and no
+	// bare "-" left under a paragraph (that would make it a setext heading).
+	const both = (input, offsets, expected, why) => {
+		assert.equal(removeTagAtOffsets(input, "t", offsets), expected, `offsets: ${why}`);
+		assert.equal(removeInlineTag(input, "t"), expected, `text scan: ${why}`);
+	};
+	both("## #t, notes", [3], "## , notes", "a heading keeps the space after ##");
+	both("> ## #t: x", [5], "> ## : x", "a quoted heading too");
+	both("> [!note] #t, x", [10], "> [!note] , x", "a callout title keeps its space");
+	both("**important #t**", [12], "**important**", "bold still closes");
+	both("*it #t* x", [4], "*it* x", "italic still closes");
+	both("~~old #t~~", [6], "~~old~~", "strikethrough still closes");
+	both("==hl #t==", [5], "==hl==", "highlight still closes");
+	both("Title\n- #t", [8], "Title\n- #t", "no setext underline: the tag stays");
+	both("- a\n- #t", [6], "- a\n-", "under a list item a bare marker is just an empty item");
+	both("para\n\n- #t", [8], "para\n\n-", "after a blank line too");
+}
+
+// The text scan's caution: it never touches code it can't rule out.
+{
+	for (const keep of [
+		"para\n\n    echo #t",
+		"\\`a` #t `b`",
+		"```x``` is inline\n\n```\necho #t\n```",
+		"```\n    ```\necho #t\n```",
+		"<pre>\n#t\n</pre>",
+		"<div>\n#t\n</div>",
+	]) {
+		const out = removeInlineTag(keep, "t");
+		assert.ok(out.includes("#t"), `code is kept: ${JSON.stringify(keep)} -> ${JSON.stringify(out)}`);
+	}
+	assert.equal(removeInlineTag("```x``` is inline #t", "t"), "```x``` is inline", "inline triple backticks are a code span, not a fence");
+	assert.equal(removeInlineTag("<pre>x</pre>\n\nafter #t", "t"), "<pre>x</pre>\n\nafter", "a one-line <pre> ends on its line");
+	assert.equal(removeInlineTag("- ```\n  #t\n  ```\nout #t", "t"), "- ```\n  #t\n  ```\nout", "a list fence closes at its own indent");
+	assert.equal(removeTagAtOffsets("a ` b\n- `x` #a y", "a", [12]), "a ` b\n- `x` y", "after an unmatched backtick the text can't tell: Obsidian decides");
 }
 
 console.log("workflow core tests passed");

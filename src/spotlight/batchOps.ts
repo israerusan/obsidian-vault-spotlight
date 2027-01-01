@@ -1,4 +1,4 @@
-import { App, Notice, TFile, normalizePath } from "obsidian";
+import { App, Notice, TFile, normalizePath, parseYaml } from "obsidian";
 import type VaultSpotlightPlugin from "../main";
 import { PromptModal } from "./PromptModal";
 import { itemFile, type ResultItem } from "./resultTypes";
@@ -178,13 +178,20 @@ export function batchRemoveTag(ctx: BatchOpsContext): void {
 					// if the cache and the text disagree (a stale cache), fall back
 					// to the cautious text scan.
 					const wanted = cleaned.toLowerCase();
-					const offsets = (ctx.app.metadataCache.getFileCache(file)?.tags ?? [])
+					const found = (ctx.app.metadataCache.getFileCache(file)?.tags ?? [])
 						.filter((t) => normalizeTag(t.tag).toLowerCase() === wanted)
 						.map((t) => t.position.start.offset);
-					await ctx.app.vault.process(
-						file,
-						(content) => removeTagAtOffsets(content, cleaned, offsets) ?? removeInlineTag(content, cleaned)
-					);
+					// No cache, or it lists no such tag (it may predate one typed just
+					// now): null, so the text scan runs instead.
+					const offsets = found.length > 0 ? found : null;
+					await ctx.app.vault.process(file, (content) => {
+						// processFrontMatter below throws on YAML it can't parse; find that
+						// out now, before the body is written, so a note is never left
+						// half-edited (throwing here cancels this write too).
+						const fm = /^---\r?\n([\s\S]*?)\r?\n---[ \t]*(?:\r?\n|$)/.exec(content);
+						if (fm) parseYaml(fm[1]);
+						return removeTagAtOffsets(content, cleaned, offsets) ?? removeInlineTag(content, cleaned);
+					});
 					await ctx.app.fileManager.processFrontMatter(file, (fm: Record<string, unknown>) => {
 						const next = removeTagFromTags(fm.tags, cleaned);
 						if (next === null) delete fm.tags;
