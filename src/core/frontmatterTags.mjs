@@ -100,6 +100,9 @@ function blockSignature(line) {
 	}
 	if (/^[ \t]*(?:`{3,}|~{3,})/.test(rest)) tokens.push("fence");
 	else if (/^[ \t]*([-*_])(?:[ \t]*\1){2,}[ \t]*$/.test(rest)) tokens.push("rule");
+	// An HTML block, display math or a comment block starting the line.
+	else if (/^[ \t]{0,3}<[a-zA-Z/!?]/.test(rest)) tokens.push("html");
+	else if (/^[ \t]*(?:\$\$|%%)/.test(rest)) tokens.push("math");
 	return tokens.join(" ");
 }
 
@@ -122,7 +125,10 @@ function settleLine(oldLine, newLine, prevLine, following = []) {
 	if (/^(?:[ \t]*>)*[ \t]*$/.test(bare) && !/[-*+1\]]/.test(oldSig.replace(/\[![^\]]*\]/g, ""))) {
 		// Opening a paragraph whose next line is indented 4+ columns: without
 		// the tag that line would start an indented code block. Keep the tag.
-		const prevBlank = prevLine === undefined || prevLine.replace(/^(?:[ \t]*>)+/, "").trim() === "";
+		// "Blank" here means no paragraph runs on from above: a blank line, or a
+		// heading, rule or fence line (which each end a paragraph).
+		const prevInnerLine = prevLine === undefined ? "" : strip(prevLine);
+		const prevBlank = prevInnerLine.trim() === "" || /^(?:#|fence|rule)/.test(blockSignature(prevInnerLine));
 		const nextInner = nextLine === undefined ? "" : nextLine.replace(/^(?:[ \t]*>)+/, "").replace(/\r$/, "");
 		if (prevBlank && nextInner.trim() !== "" && columns(nextInner.match(/^[ \t]*/)[0]) >= 4) return "keep";
 		// A quoted line whose next line continues the quote lazily (no ">" of
@@ -255,6 +261,7 @@ function classifyLines(text) {
 	let fenceDepth = 0;
 	let fenceIndent = 0;
 	let fenceInList = false;
+	let mathBlock = null;
 	// Lines the text scan skips can still open an inline code span that runs
 	// on into the next lines.
 	const skipped = (kind, raw) => {
@@ -299,6 +306,19 @@ function classifyLines(text) {
 		if (html) {
 			if (html === "blank" ? blank : html.test(inner)) html = null;
 			skipped("html", rawLine);
+			continue;
+		}
+		// $$ display math (Obsidian doesn't read tags there: code) and %%
+		// comment blocks (it does: the text scan skips them, the cache decides).
+		if (mathBlock) {
+			if (inner.includes(mathBlock)) mathBlock = null;
+			kinds.push(mathBlock === "$$" || inner.includes("$$") ? "code" : "html");
+			continue;
+		}
+		const delim = inner.match(/^[ \t]*(\$\$|%%)/);
+		if (delim && !inner.slice(inner.indexOf(delim[1]) + 2).includes(delim[1])) {
+			mathBlock = delim[1];
+			kinds.push(delim[1] === "$$" ? "code" : "html");
 			continue;
 		}
 		// Indented 4+ columns before anything else (a "    > x" line is indented

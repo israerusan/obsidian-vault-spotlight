@@ -210,7 +210,7 @@ export function batchRemoveTag(ctx: BatchOpsContext): void {
 						// processFrontMatter below throws on YAML it can't parse; find that
 						// out now, before the body is written, so a note is never left
 						// half-edited (throwing here cancels this write too).
-						const fm = /^---\r?\n([\s\S]*?)\r?\n---[ \t]*(?:\r?\n|$)/.exec(content);
+						const fm = /^﻿?---\r?\n([\s\S]*?)\r?\n---[ \t]*(?:\r?\n|$)/.exec(content);
 						if (fm) parseYaml(fm[1]);
 						// The cache is only trusted for the exact file version it was
 						// built from; otherwise (or if that can't be told) cacheEnd and

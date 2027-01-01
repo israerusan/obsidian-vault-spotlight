@@ -172,6 +172,16 @@ assert.deepEqual(addTagToTags(["work"], "client"), ["work", "client"], "should a
 	const looseKids = "- parent\n  - #t\n\n    child\n- next";
 	assert.equal(removeInlineTag(looseKids, "t"), looseKids, "loose nested item keeps its tag");
 	assert.equal(removeTagAtOffsets(looseKids, "t", [13], looseKids.length, [[0, 8], [9, 25], [26, 32]]), looseKids, "…offsets path");
+	// Round-10 minors.
+	assert.equal(removeInlineTag("# Heading\n#t\n    indented\n", "t"), "# Heading\n#t\n    indented\n", "under a heading: no new indented code");
+	assert.equal(removeInlineTag("#t <div>\nfoo\n", "t"), "#t <div>\nfoo\n", "no new HTML block");
+	assert.equal(removeInlineTag("#t $$x$$\n", "t"), "#t $$x$$\n", "no new display math");
+	assert.ok(removeInlineTag("$$\n#t\n$$\n", "t").includes("#t"), "the text scan leaves $$ math alone");
+	assert.ok(removeInlineTag("%%\n#t\n%%\n", "t").includes("#t"), "…and %% comments");
+	assert.equal(removeInlineTag("$$\nx\n$$\nafter #t", "t"), "$$\nx\n$$\nafter", "math ends at its closer");
+	// Obsidian reads tags in %% comments (verified live), so the cache path removes them there.
+	assert.equal(removeTagAtOffsets("%%\n#t x\n%%", "t", [3], 10), "%%\nx\n%%", "a %% comment tag Obsidian reported");
+	assert.equal(removeTagAtOffsets("$$\n#t x\n$$", "t", [3], 10), null, "a $$ offset is refused (Obsidian never reports one)");
 	const tabKids = "- a\n\t- #t\n\t\t- child\n- b";
 	assert.equal(removeTagAtOffsets(tabKids, "t", [7], tabKids.length, [[0, 3], [4, 19], [10, 19], [20, 23]]), tabKids, "tab-nested children too");
 	// A tag-only line opening a paragraph above an indented line stays (else
