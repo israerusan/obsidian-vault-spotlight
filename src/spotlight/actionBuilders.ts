@@ -15,7 +15,7 @@ import type { CaptureController } from "./CaptureController";
 export interface ActionHost {
 	app: App;
 	plugin: VaultSpotlightPlugin;
-	workflows: Pick<WorkflowController, "activateProfile" | "clearProfile" | "saveCurrentProfile">;
+	workflows: Pick<WorkflowController, "activateProfile" | "clearProfile" | "saveCurrentWorkflow">;
 	capture: Pick<
 		CaptureController,
 		"copyCalcResult" | "insertCalcResult" | "openOrCreateDatedNote" | "runCapture" | "insertSnippet"
@@ -224,12 +224,14 @@ export function buildAvailableActions(context: ResultItem, host: ActionHost): Sp
 		}
 	}
 
+	// Saves into the one saved-workflows list (same as Mod+S). The old "save as
+	// profile" action wrote to a legacy list the settings tab can't show or
+	// delete from, so those rows piled up in Browse for good.
 	actions.push({
-		id: "save-profile",
-		name: "Save current setup as profile",
-		description: "Create a Pro search profile from the current mode, query, preview, file type, and folder settings.",
-		requiresPro: true,
-		run: () => host.workflows.saveCurrentProfile(),
+		id: "save-workflow",
+		name: "Save this search as a workflow",
+		description: "Keep the current mode and query so you can re-run them from Browse.",
+		run: () => host.workflows.saveCurrentWorkflow(),
 	});
 
 	// The batch/export block operates on files. Only offer it when the result set
@@ -239,15 +241,15 @@ export function buildAvailableActions(context: ResultItem, host: ActionHost): Sp
 		// All batch/export actions are Pro and share the same shape; drive them from
 		// one table instead of ten near-identical object literals.
 		const batchActions: Array<[id: string, name: string, description: string, run: () => void]> = [
-			["copy-results", "Copy results as Markdown", "Copy selected results, or the current result list, as Markdown links.", () => batchOps.copyResultsAsMarkdown(host.batchContext())],
-			["export-results", "Export results to note", "Create a Markdown note containing selected/search results.", () => batchOps.exportResultsToNote(host.batchContext())],
-			["batch-add-tag", "Batch add tag", "Append a tag to selected Markdown files.", () => batchOps.batchAddTag(host.batchContext())],
-			["batch-remove-tag", "Batch remove tag", "Remove a tag from selected Markdown files.", () => batchOps.batchRemoveTag(host.batchContext())],
-			["batch-set-property", "Batch set property", "Set a frontmatter property on selected Markdown files.", () => batchOps.batchSetProperty(host.batchContext())],
-			["batch-move", "Batch move files", "Move selected files into a target folder.", () => batchOps.batchMoveFiles(host.batchContext())],
-			["batch-star", "Batch star results", "Add selected/current result files to Starred pins.", () => batchOps.batchSetStarred(host.batchContext(), true)],
-			["batch-unstar", "Batch unstar results", "Remove selected/current result files from Starred pins.", () => batchOps.batchSetStarred(host.batchContext(), false)],
-			["create-moc", "Create MOC from results", "Create a grouped index note from selected/current results.", () => batchOps.createMocFromResults(host.batchContext())],
+			["copy-results", "Copy results as Markdown", "Copy the checked results (or all results) as Markdown links.", () => batchOps.copyResultsAsMarkdown(host.batchContext())],
+			["export-results", "Export results to note", "Create a note listing the checked results (or all results).", () => batchOps.exportResultsToNote(host.batchContext())],
+			["batch-add-tag", "Batch add tag", "Add a tag to the checked notes (or every note in the results).", () => batchOps.batchAddTag(host.batchContext())],
+			["batch-remove-tag", "Batch remove tag", "Remove a tag from the checked notes (or every note in the results).", () => batchOps.batchRemoveTag(host.batchContext())],
+			["batch-set-property", "Batch set property", "Set a property on the checked notes (or every note in the results).", () => batchOps.batchSetProperty(host.batchContext())],
+			["batch-move", "Batch move files", "Move the checked files (or every file in the results) into a folder.", () => batchOps.batchMoveFiles(host.batchContext())],
+			["batch-star", "Batch star results", "Star the checked results (or all results).", () => batchOps.batchSetStarred(host.batchContext(), true)],
+			["batch-unstar", "Batch unstar results", "Unstar the checked results (or all results).", () => batchOps.batchSetStarred(host.batchContext(), false)],
+			["create-moc", "Create MOC from results", "Create a grouped index note from the checked results (or all results).", () => batchOps.createMocFromResults(host.batchContext())],
 			["append-links", "Append links to active note", "Append selected/current result links to the active Markdown note.", () => batchOps.appendLinksToActiveNote(host.batchContext())],
 		];
 		for (const [id, name, description, run] of batchActions) {

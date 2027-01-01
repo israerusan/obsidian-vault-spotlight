@@ -3,6 +3,7 @@ import {
 	describeCaptureTarget,
 	cycleMode,
 	getDrillPrefixMatch,
+	getHelpSections,
 	getModifierLabel,
 	getPreviewFocusText,
 	getShortcutHints,
@@ -86,12 +87,27 @@ assert.deepEqual(
 		"Shift+↵:new note",
 		"Cmd+K:actions",
 		"Cmd+D:star",
-		"Cmd+Space:select",
+		"Cmd+Shift+Space:check",
 		"Tab:next mode",
 		"Shift+Tab:previous mode",
 	],
 	"file hints include open variants, Pro file actions, and platform modifier labels"
 );
+
+// Windows/Linux keep Ctrl+Space; only the Mac (where Cmd+Space is the system
+// Spotlight) shows the Shift alias, and the Mac names Alt "Option".
+assert.ok(
+	getShortcutHints({ itemKind: "file", isPro: true, modifierLabel: "Ctrl" }).some((h) => h.keys.join("+") === "Ctrl+Space"),
+	"non-Mac hints keep Ctrl+Space"
+);
+{
+	const macHelp = getHelpSections({ isPro: true, modifierLabel: "Cmd" }).flatMap((s) => s.entries).map((e) => e.keys.join("+"));
+	assert.ok(macHelp.includes("Option+↵") && macHelp.includes("Cmd+Option+↵"), "Mac help names the Option key");
+	assert.ok(!macHelp.some((k) => k.split("+").includes("Alt")), "Mac help never says Alt");
+	assert.ok(macHelp.includes("Cmd+Shift+Space"), "Mac help shows the multi-select key that works on a Mac");
+	const winHelp = getHelpSections({ isPro: true, modifierLabel: "Ctrl" }).flatMap((s) => s.entries).map((e) => e.keys.join("+"));
+	assert.ok(winHelp.includes("Alt+↵") && winHelp.includes("Ctrl+Space"), "Windows help keeps Alt and Ctrl+Space");
+}
 
 const historyHints = getShortcutHints({ itemKind: "history", defaultNewTab: false, isPro: true });
 assert.deepEqual(

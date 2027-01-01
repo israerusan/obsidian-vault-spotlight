@@ -142,9 +142,13 @@ export function buildSavedObjectItems(settings: VaultSpotlightSettings, isPro: b
 			rankingMode: workflow.rankingMode as RankingMode | undefined,
 		}));
 
+	// Legacy profiles/collections are kept on disk for the migration window, but
+	// each one also lives in savedWorkflows under the same id: listing both gave
+	// Browse a "Workflow: X" and a "Search profile: X" for the same thing.
+	const workflowIds = new Set(resolved.map((w) => w.id));
 	const profileItems: ResultItem[] =
 		isPro && settings.searchProfiles.length > 0
-			? settings.searchProfiles.map((searchProfile) => ({
+			? settings.searchProfiles.filter((p) => !workflowIds.has(p.id)).map((searchProfile) => ({
 					kind: "profile" as const,
 					id: searchProfile.id,
 					name: searchProfile.name,
@@ -158,7 +162,7 @@ export function buildSavedObjectItems(settings: VaultSpotlightSettings, isPro: b
 	if (isPro && settings.customSearches.length > 0) {
 		const pinned = new Set(settings.pinnedCustomSearchIds);
 		collectionItems = settings.customSearches
-			.slice()
+			.filter((search) => !workflowIds.has(search.id))
 			.sort((a, b) => Number(pinned.has(b.id)) - Number(pinned.has(a.id)) || a.name.localeCompare(b.name))
 			.map((search) => ({
 				kind: "collection" as const,

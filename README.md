@@ -35,7 +35,7 @@ Free is genuinely useful on day one. Pro adds deeper search, unlimited workflows
 *Do useful work immediately after finding something.*
 
 - **Action palette (Free)** — press `Cmd/Ctrl+K` on any result to open it, copy a Markdown link or path, or rename it.
-- **Batch actions (Pro)** — select a working set with `Cmd/Ctrl+Space`, then open, tag, set a property, move, or turn results into a map-of-content note.
+- **Batch actions (Pro)** — check results with `Ctrl+Space` (`Cmd+Shift+Space` on a Mac, where Cmd+Space opens the system Spotlight) or by clicking or tapping a row's check box, then open, tag, set a property, move, or turn results into a map-of-content note.
 - **Export (Pro)** — copy selected results as Markdown links, or create a search-results note for handoff.
 - **Starred pins (Pro)** — `Cmd/Ctrl+D` keeps high-value files at the top of Browse.
 

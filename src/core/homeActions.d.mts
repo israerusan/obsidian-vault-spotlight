@@ -7,4 +7,4 @@ export interface HomeActionDescriptor {
 	description: string;
 }
 
-export function homeActionDescriptors(options?: { enableDateJump?: boolean }): HomeActionDescriptor[];
+export function homeActionDescriptors(options?: { enableDateJump?: boolean; inbox?: boolean }): HomeActionDescriptor[];

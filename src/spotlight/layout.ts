@@ -87,7 +87,6 @@ export function buildSpotlightLayout(
 			role: "listbox",
 			id: "vault-spotlight-listbox",
 			"aria-label": "Search results",
-			"aria-multiselectable": opts.isPro ? "true" : "false",
 		},
 	});
 
@@ -246,6 +245,8 @@ export interface SpotlightListenerHost {
 	allowHover(): void;
 	isHoverSuppressed(): boolean;
 	toggleStar(path: string): boolean;
+	/** Check/uncheck the row at `index` for batch actions (Pro). */
+	toggleCheckAt(index: number): void;
 	activate(): void;
 	openMenuAt(index: number, evt: MouseEvent): void;
 	setComposing(value: boolean): void;
@@ -304,9 +305,18 @@ export function attachSpotlightListeners(
 	// Activation runs on CLICK, not mousedown, so a touch scroll-drag that starts on
 	// a row doesn't activate it before the finger lifts. Star clicks are ignored.
 	resultsEl.addEventListener("click", (evt) => {
-		if ((evt.target as HTMLElement).closest(".vault-spotlight-star-btn")) return;
+		const target = evt.target as HTMLElement;
+		if (target.closest(".vault-spotlight-star-btn")) return;
 		const index = host.rowIndexFromEvent(evt);
 		if (index === null) return;
+		// The check box checks the row instead of opening it — on a phone it's the
+		// only way to build a selection for batch actions.
+		if (target.closest(".vault-spotlight-check")) {
+			evt.preventDefault();
+			evt.stopPropagation();
+			host.toggleCheckAt(index);
+			return;
+		}
 		host.select(index);
 		host.activate();
 	});

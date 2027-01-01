@@ -22,6 +22,16 @@ const underLog = insertCapture(doc, "- new entry", { heading: "Log" });
 assert.ok(/- existing\n- new entry/.test(underLog), "insert at end of the Log section");
 assert.ok(underLog.indexOf("- new entry") < underLog.indexOf("## Tasks"), "stays within its section");
 
+// 2.18: YAML comments in the frontmatter are not headings. Capturing under "Log"
+// used to land between them and break the note's properties.
+{
+	const fmDoc = "---\n# Log\n# Other\nstatus: active\n---\nbody\n";
+	const out = insertCapture(fmDoc, "new entry", { heading: "Log" });
+	assert.ok(out.startsWith("---\n# Log\n# Other\nstatus: active\n---\n"), "frontmatter is byte-for-byte intact");
+	assert.ok(out.endsWith("## Log\nnew entry\n"), "the capture goes under a new body heading");
+	const both = insertCapture("---\n# Log\n---\n# Log\nold\n", "new", { heading: "Log" });
+	assert.equal(both, "---\n# Log\n---\n# Log\nold\nnew\n", "a real body heading of the same name is used");
+}
 const missing = insertCapture("# Journal\n", "- captured", { heading: "Inbox" });
 assert.ok(missing.includes("## Inbox"), "missing heading is created");
 assert.ok(missing.includes("- captured"), "capture preserved when heading missing");

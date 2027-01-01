@@ -22,6 +22,19 @@ export function getModifierLabel(platform = "") {
 	return /mac|iphone|ipad|ipod/i.test(String(platform)) ? "Cmd" : "Ctrl";
 }
 
+/** The Alt key's name: Mac keyboards label it Option. */
+export function getAltLabel(modifierLabel = "Ctrl") {
+	return modifierLabel === "Cmd" ? "Option" : "Alt";
+}
+
+/**
+ * Keys that check a row for batch actions. macOS reserves Cmd+Space for its
+ * own Spotlight, so the Mac shows the Cmd+Shift+Space alias (keymap.ts binds both).
+ */
+export function getSelectKeys(modifierLabel = "Ctrl") {
+	return modifierLabel === "Cmd" ? [modifierLabel, "Shift", "Space"] : [modifierLabel, "Space"];
+}
+
 /**
  * Describe where a capture will land, matching the real insertCapture logic:
  * heading placement wins over prepend/append mode.
@@ -111,6 +124,7 @@ export function getModePlaceholder(mode) {
  */
 export function getHelpSections({ isPro = false, prefixes = {}, modifierLabel = "Ctrl", escapeChar = "\\", defaultNewTab = false } = {}) {
 	const mod = modifierLabel;
+	const alt = getAltLabel(mod);
 	// Mirror the footer hints: with "open in new tab by default" on, plain Enter
 	// opens a tab and Mod+Enter is the same-tab escape hatch.
 	const openLabel = defaultNewTab ? "Open in new tab" : "Open";
@@ -124,7 +138,7 @@ export function getHelpSections({ isPro = false, prefixes = {}, modifierLabel = 
 				// The Emacs aliases are bound to literal Ctrl (keymap.ts), not Mod —
 				// on macOS "Cmd+N" would be wrong.
 				{ keys: ["Ctrl", "N"], label: "Move down (Ctrl+P: up)" },
-				{ keys: ["Alt", "↓"], label: "Recent searches" },
+				{ keys: [alt, "↓"], label: "Recent searches" },
 				{ keys: ["PgUp", "PgDn"], label: "Jump a page" },
 				{ keys: ["Home", "End"], label: "First / last result" },
 				{ keys: ["Tab"], label: "Next mode" },
@@ -136,8 +150,8 @@ export function getHelpSections({ isPro = false, prefixes = {}, modifierLabel = 
 			entries: [
 				{ keys: ["↵"], label: openLabel },
 				{ keys: [mod, "↵"], label: modOpenLabel },
-				{ keys: [mod, "Alt", "↵"], label: "Open in split" },
-				{ keys: ["Alt", "↵"], label: "Result actions menu" },
+				{ keys: [mod, alt, "↵"], label: "Open in split" },
+				{ keys: [alt, "↵"], label: "Result actions menu" },
 				{ keys: ["Shift", "↵"], label: "Create a new note" },
 				{ keys: [mod, "K"], label: "Action palette" },
 				{ keys: [mod, "S"], label: "Save this search as a workflow" },
@@ -166,7 +180,7 @@ export function getHelpSections({ isPro = false, prefixes = {}, modifierLabel = 
 			title: "Pro",
 			entries: [
 				{ keys: [mod, "D"], label: "Star / unstar the selected note" },
-				{ keys: [mod, "Space"], label: "Multi-select for batch actions" },
+				{ keys: getSelectKeys(mod), label: "Check for batch actions (or click the box)" },
 			],
 		});
 	}
@@ -251,7 +265,7 @@ export function getShortcutHints({ itemKind = null, defaultNewTab = false, isPro
 	if (isPro && itemKind === "file") {
 		hints.splice(hints.length - 2, 0,
 			{ keys: [modifierLabel, "D"], label: "star" },
-			{ keys: [modifierLabel, "Space"], label: "select" }
+			{ keys: getSelectKeys(modifierLabel), label: "check" }
 		);
 	}
 

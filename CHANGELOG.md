@@ -3,6 +3,78 @@
 All notable changes to Vault Spotlight are documented here. This project follows
 [Semantic Versioning](https://semver.org/).
 
+## [2.18.0] - 2026-12-31
+
+A hardening and polish pass: three rounds of outside review (Codex, Copilot and a
+Claude reviewer) plus a walkthrough in a real vault.
+
+### Fixed
+
+- **Your settings are safe if `data.json` is damaged.** Obsidian's own loader reads
+  a corrupt or half-written settings file as "no settings", so the next save
+  replaced your workflows, pins, history and license key with defaults. Spotlight
+  now keeps an exact copy of the unreadable file next to it and tells you. If the
+  file can't be read at all, nothing is saved until you reload. A save that fails
+  (full disk, read-only vault, a sync client holding the file) now shows a notice;
+  it used to fail silently.
+- **Quick capture can't break a note's properties.** Capturing under a heading
+  whose name also appeared as a YAML comment in the frontmatter (`# Log`) put the
+  text inside the properties block.
+- **Batch remove tag only removes real tags.** It used to also delete the tag
+  inside code blocks, inline code and quoted property values, and strip trailing
+  spaces (Markdown line breaks) from every line of the note. It now also removes
+  `#Work` when you remove `work`, and `#work,` keeps its comma.
+- **Batch actions say exactly which notes they will change, and start empty.**
+  With nothing checked, a batch action applies to every result, but the prompt
+  only showed a count and came pre-filled ("Archive", "spotlight",
+  `status=active`), so one Enter could move or retag 40 notes. The prompt now
+  states whether it applies to your checked notes or to all results, and the field
+  shows an example instead of a value.
+- **Checking results works on a Mac and on touch devices.** macOS keeps Cmd+Space
+  for its own Spotlight, so Obsidian never saw it. Cmd+Shift+Space now works too
+  (and is what the Mac hints show), and clicking or tapping a row's check box
+  checks it.
+- **Multi-word content search no longer misses matches under ripgrep.** In a note
+  with hundreds of lines containing only one of your words, the one line with all
+  of them could be cut off. Ripgrep now searches for the whole phrase group.
+- **Long paragraphs are fully searchable.** Content search ignored everything past
+  the 2,000th character of a line, so a word near the end of a long paragraph
+  could not be found. The limit is now 20,000 characters, counted the same way by
+  every search engine (ripgrep used to count bytes, so long non-Latin lines
+  behaved differently).
+- **Fast typing in content search is quicker on big vaults.** An older search could
+  cancel a newer one's ripgrep run and show nothing, and each keystroke queued a
+  full index scan behind the last. Obsolete searches now stop before they start.
+- **`-2^2` is -4**, as in Raycast, Spotlight, Google and Python. It was 4.
+- **Currency results say where the rate came from.** Without your own rates, the
+  row now reads "built-in sample rates" instead of "your rates".
+- **Shift+Enter in the action palette or recent searches** no longer creates a note
+  named after the filter text.
+- **A daily-note template that can't be read** no longer produces a blank daily
+  note reported as a success. You get a notice, and a failed capture shows the
+  text you typed so it isn't lost.
+- **"Save current setup as profile" is replaced** by "Save this search as a
+  workflow". Profiles saved the old way couldn't be seen or deleted in settings;
+  they are now moved into your workflows, and Browse no longer lists the same saved
+  search twice.
+- Empty states tell the truth: the symbols and headings modes no longer say "No
+  notes in this vault yet" in a full vault, and an empty folder search no longer
+  says to press Enter on a folder.
+
+### Changed
+
+- The "Run action" command is now "Search and run Obsidian actions", because it
+  opens commands mode, not the action palette.
+- "Prefer starred files" is shown as a Pro setting; starring is Pro and free
+  ranking ignores stars.
+- Mac hints say Option instead of Alt; the settings text shows Ctrl or Cmd instead
+  of "Mod".
+- The quick-capture row only mentions an inbox when you have one.
+- Screen readers: the results list no longer claims to be multi-select, so the
+  highlighted row is no longer announced as "selected" while checked rows are
+  announced as not selected.
+- Release assets are `main.js`, `manifest.json` and `styles.css` only.
+
 ## [2.17.2] - 2026-11-28
 
 Fixes from an outside-model review (Grok, Copilot, Codex).

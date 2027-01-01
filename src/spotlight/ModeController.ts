@@ -144,6 +144,10 @@ export class ModeController {
 		// For delight-layer rows, Shift+Enter does the useful thing instead of
 		// creating a note titled "2+2" or the capture text.
 		const selected = this.host.selectedItem();
+		// In the action palette or the recent-searches list the input is a filter
+		// over actions/history, not a note name: Shift+Enter used to create a
+		// stray note called "tag" from the palette filter.
+		if (this._actionContext || selected?.kind === "action" || selected?.kind === "history") return;
 		if (selected?.kind === "calc") {
 			this.host.capture.insertCalcResult(selected);
 			return;
@@ -189,7 +193,7 @@ export class ModeController {
 			// plain words only, at the default location.
 			if (target.hasFilters) {
 				if (!target.name) {
-					new Notice("Type a name for the new note.");
+					new Notice("Vault Spotlight: type a name for the new note.");
 					return;
 				}
 				this.host.recordSearch();
@@ -284,7 +288,7 @@ export class ModeController {
 	safeActivate(paneOverride: PaneOverride = null): void {
 		this.activateSelection(paneOverride).catch((err) => {
 			console.error("[VaultSpotlight] activation failed", err);
-			new Notice("Vault Spotlight: could not complete that action.");
+			new Notice("Vault Spotlight: could not complete that action. See the developer console for the cause.");
 		});
 	}
 
@@ -353,7 +357,7 @@ export class ModeController {
 
 		if (selected.kind === "action") {
 			if (selected.action.requiresPro && !this.plugin.settings.isPro) {
-				new Notice("Vault Spotlight: Pro required for this action.");
+				new Notice("Vault Spotlight: this action is part of Pro. Settings → Vault Spotlight has the upgrade.");
 				return;
 			}
 			// activateSelection is invoked as a fire-and-forget `void ...` from the
@@ -363,7 +367,7 @@ export class ModeController {
 				await selected.action.run();
 			} catch (err) {
 				console.error("[VaultSpotlight] action failed", err);
-				new Notice("Vault Spotlight: action failed.");
+				new Notice("Vault Spotlight: that action failed. See the developer console for the cause.");
 			}
 			return;
 		}
@@ -641,6 +645,13 @@ export class ModeController {
 			app: this.app,
 			plugin: this.plugin,
 			resultItems: () => this.resultItemsForBatch(),
+			checkedCount: () => {
+				const source = this._actionContext ? this.resultSnapshot : this.host.searchItems();
+				return source.filter((item) => {
+					const file = itemFile(item);
+					return file ? this.host.checkedPaths().has(file.path) : false;
+				}).length;
+			},
 			exportQuery: () => this._actionReturnQuery || this.host.inputValue(),
 			close: () => this.host.close(),
 			runSearch: () => this.host.runSearch(),

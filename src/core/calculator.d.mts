@@ -8,13 +8,17 @@ export interface CalcResult {
 	formatted: string;
 	/** Normalized echo of the input expression. */
 	expression: string;
+	/** Currency only: true when both rates came from the user's settings. */
+	customRates?: boolean;
 }
 
 export const DEFAULT_CURRENCY_RATES: Record<string, number>;
 
 export function evaluateExpression(
 	rawInput: string,
-	options?: { rates?: Record<string, number> }
+	options?: { rates?: Record<string, number>; customCodes?: string[] }
 ): CalcResult | null;
 
 export function parseCurrencyRates(raw: string): Record<string, number>;
+/** The currency codes a settings block defines itself (lowercase). */
+export function userCurrencyCodes(raw: string): string[];

@@ -15,6 +15,8 @@ export interface BatchOpsContext {
 	plugin: VaultSpotlightPlugin;
 	/** Items an action applies to: checked results, else the full result list. */
 	resultItems(): ResultItem[];
+	/** How many results are checked (0 = the action applies to every result). */
+	checkedCount(): number;
 	/** The query to stamp into exported notes. */
 	exportQuery(): string;
 	close(): void;
@@ -76,6 +78,17 @@ function countLabel(n: number, noun = "note"): string {
 	return `${n} ${noun}${n === 1 ? "" : "s"}`;
 }
 
+/**
+ * The line under a batch prompt's title. With nothing checked a batch action
+ * applies to EVERY result, which a user who only highlighted one row doesn't
+ * expect — so say so, plainly, before anything is written.
+ */
+function scopeDesc(ctx: BatchOpsContext, n: number, noun = "note"): string {
+	return ctx.checkedCount() > 0
+		? `Applies to the ${countLabel(n, noun)} you checked.`
+		: `Nothing is checked, so this applies to all ${countLabel(n, noun)} in the results. Check results first to limit it.`;
+}
+
 export function resultsAsMarkdown(ctx: BatchOpsContext): string {
 	const rows = ctx.resultItems().map((item) => {
 		const file = itemFile(item);
@@ -116,7 +129,8 @@ export function batchAddTag(ctx: BatchOpsContext): void {
 	}
 	new PromptModal(ctx.app, {
 		title: `Add tag to ${countLabel(files.length)}`,
-		initial: "spotlight",
+		desc: scopeDesc(ctx, files.length),
+		placeholder: "e.g. project/alpha",
 		cta: "Add tag",
 		onSubmit: (raw) => {
 			const cleaned = normalizeTag(raw);
@@ -148,7 +162,8 @@ export function batchRemoveTag(ctx: BatchOpsContext): void {
 	}
 	new PromptModal(ctx.app, {
 		title: `Remove tag from ${countLabel(files.length)}`,
-		initial: "spotlight",
+		desc: scopeDesc(ctx, files.length),
+		placeholder: "e.g. project/alpha",
 		cta: "Remove tag",
 		onSubmit: (raw) => {
 			const cleaned = normalizeTag(raw);
@@ -179,7 +194,8 @@ export function batchSetProperty(ctx: BatchOpsContext): void {
 	}
 	new PromptModal(ctx.app, {
 		title: `Set property on ${countLabel(files.length)}`,
-		initial: "status=active",
+		desc: scopeDesc(ctx, files.length),
+		placeholder: "key=value, e.g. status=active",
 		cta: "Set property",
 		onSubmit: (raw) => {
 			const sep = raw.indexOf("=");
@@ -211,7 +227,8 @@ export function batchMoveFiles(ctx: BatchOpsContext): void {
 	if (files.length === 0) return;
 	new PromptModal(ctx.app, {
 		title: `Move ${countLabel(files.length, "file")} to folder`,
-		initial: "Archive",
+		desc: scopeDesc(ctx, files.length, "file"),
+		placeholder: "Folder path, e.g. Archive/2026",
 		cta: "Move files",
 		onSubmit: (raw) => {
 			const folder = normalizePath(raw.trim());

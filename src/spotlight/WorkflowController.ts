@@ -1,7 +1,7 @@
 import { App, Notice } from "obsidian";
 import type VaultSpotlightPlugin from "../main";
 import { PromptModal } from "./PromptModal";
-import { activeProfile, createProfileFromSettings, MAX_SEARCH_PROFILES } from "../core/searchProfiles.mjs";
+import { activeProfile } from "../core/searchProfiles.mjs";
 import { FREE_WORKFLOW_LIMIT } from "../core/featureGates.mjs";
 import { canSaveSavedWorkflow, createSavedWorkflow, MAX_SAVED_WORKFLOWS, resolveSavedWorkflows } from "../core/savedWorkflows.mjs";
 import type { RankingMode } from "../core/ranking.mjs";
@@ -88,26 +88,6 @@ export class WorkflowController {
 		void this.host.plugin.saveSettings();
 		this.host.focusInput();
 		this.host.runSearch();
-	}
-
-	saveCurrentProfile(): void {
-		new PromptModal(this.host.app, {
-			title: "Save search profile",
-			initial: "New profile",
-			cta: "Save profile",
-			onSubmit: (name) => {
-				const mode = this.host.hasActionContext() ? this.host.actionReturnMode() : this.host.liveMode();
-				const query = this.host.hasActionContext() ? this.host.actionReturnQuery() : this.host.liveQuery();
-				// createProfileFromSettings now dedups the id against existing profiles,
-				// so a name that slugifies to an existing id gets a distinct one (rather
-				// than replacing it) — no manual collision suffix needed here.
-				const profile = createProfileFromSettings(name, this.settings, mode, query, this.settings.searchProfiles.map((p) => p.id));
-				this.settings.searchProfiles = [...this.settings.searchProfiles, profile].slice(0, MAX_SEARCH_PROFILES);
-				void this.host.plugin.saveSettings();
-				new Notice("Vault Spotlight: search profile saved.");
-				this.host.closeActionPalette();
-			},
-		}).open();
 	}
 
 	saveCurrentWorkflow(): void {

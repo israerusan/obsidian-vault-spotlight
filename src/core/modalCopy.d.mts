@@ -1,4 +1,8 @@
 export function getModifierLabel(platform?: string): string;
+/** The Alt key's name for this platform ("Option" on a Mac). */
+export function getAltLabel(modifierLabel?: string): string;
+/** Keys that check a row for batch actions (Cmd+Shift+Space on a Mac). */
+export function getSelectKeys(modifierLabel?: string): string[];
 
 export function describeCaptureTarget(args: {
 	hasText: boolean;

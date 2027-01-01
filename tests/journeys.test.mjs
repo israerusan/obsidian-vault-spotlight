@@ -118,6 +118,28 @@ const press = (modal, mods, key) => findKey(modal, mods, key).handler(new FakeEv
 	modal.close();
 }
 
+// --- Journey 3b: Shift+Enter inside the action palette never creates a note
+// named after the palette filter (it used to write a stray "tag.md").
+{
+	const { app } = loadVaultApp(vaultDir);
+	const plugin = makeStubPlugin(app, { isPro: false });
+	const modal = new SpotlightModal(app, plugin, "roadmap", "files");
+	modal.open();
+	await settle();
+	modal.selectedIndex = 0;
+	press(modal, ["Mod"], "k");
+	await settle();
+	modal.inputEl.value = "copy";
+	modal.inputEl.dispatchEvent(new Event("input"));
+	await settle();
+	press(modal, ["Shift"], "Enter");
+	await settle();
+	assert.deepEqual(app.createdFiles ?? [], [], "J3b: no note is created from the palette filter");
+	const saveIdx = modal.items.findIndex((it) => it.kind === "action" && it.action.id === "save-profile");
+	assert.equal(saveIdx, -1, "J3b: the legacy 'save as profile' action is gone");
+	modal.close();
+}
+
 // --- Journey 4: Ctrl+K → Copy path writes the file path to the clipboard
 {
 	clipboardWrites.length = 0;

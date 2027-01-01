@@ -71,6 +71,14 @@ function insertUnderHeading(existing, text, heading) {
 	const wanted = heading.replace(/^#+\s*/, "").trim().toLowerCase();
 	const lines = existing.split("\n");
 	const inFence = fencedLines(lines);
+	// YAML comments ("# Log") inside the frontmatter look like headings. Mark the
+	// whole block as off-limits, or the capture lands inside the properties and
+	// Obsidian can no longer parse them.
+	const fm = existing.match(FRONTMATTER);
+	if (fm) {
+		const fmLines = fm[0].replace(/\r?\n$/, "").split("\n").length;
+		for (let i = 0; i < fmLines && i < lines.length; i++) inFence[i] = true;
+	}
 	let headingLine = -1;
 	let headingLevel = 0;
 	for (let i = 0; i < lines.length; i++) {

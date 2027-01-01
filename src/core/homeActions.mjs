@@ -16,12 +16,14 @@
  */
 export function homeActionDescriptors(options = {}) {
 	const enableDateJump = options.enableDateJump !== false;
+	// "or inbox" only when an inbox target exists (Pro, with a path set).
+	const inbox = options.inbox === true;
 	const actions = [
 		{
 			action: "capture",
 			icon: "plus-circle",
 			label: "Quick capture",
-			description: "Jot a line into your daily note or inbox",
+			description: inbox ? "Jot a line into your daily note or inbox" : "Jot a line into today's daily note",
 		},
 	];
 	if (enableDateJump) {

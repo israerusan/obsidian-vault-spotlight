@@ -45,11 +45,6 @@ export function ensureStarterWorkflows(workflows) {
 	return normalized.length > 0 ? normalized : STARTER_WORKFLOWS.map((workflow) => ({ ...workflow }));
 }
 
-export function canSaveWorkflowPreset(workflows, isPro) {
-	if (isPro) return true;
-	return normalizeWorkflowPresets(workflows).length < FREE_WORKFLOW_LIMIT;
-}
-
 export function createWorkflowPreset(name, mode, query, options = {}) {
 	return {
 		// A random suffix on the fallback id avoids collisions when two presets

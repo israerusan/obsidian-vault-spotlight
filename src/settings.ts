@@ -322,7 +322,7 @@ export class VaultSpotlightSettingTab extends PluginSettingTab {
 		new Setting(containerEl)
 			.setName("Show keyboard hints")
 			.setDesc(
-				"Show the shortcut hints under the search field and in the footer. The keyboard button (or Mod+/) still opens the full shortcut list."
+				`Show the shortcut hints under the search field and in the footer. The keyboard button (or ${mod}+/) still opens the full shortcut list.`
 			)
 			.addToggle((toggle) =>
 				toggle.setValue(this.plugin.settings.showKeyboardHints).onChange((value) => {
@@ -372,15 +372,24 @@ export class VaultSpotlightSettingTab extends PluginSettingTab {
 				})
 			);
 
-		new Setting(containerEl)
+		// Starring is Pro (Mod+D), and free ranking ignores stars, so free users get
+		// the lock row, not a toggle that does nothing.
+		const starredSetting = new Setting(containerEl)
 			.setName("Prefer starred files")
-			.setDesc("Boost files you've starred toward the top of browse results.")
-			.addToggle((toggle) =>
+			.setDesc("Boost files you've starred toward the top of browse results.");
+		if (this.plugin.settings.isPro) {
+			starredSetting.addToggle((toggle) =>
 				toggle.setValue(this.plugin.settings.ranking.preferStarredFiles).onChange((value) => {
 					this.plugin.settings.ranking.preferStarredFiles = value;
 					void this.plugin.saveSettings();
 				})
 			);
+		} else {
+			this.markPro(starredSetting);
+			starredSetting.settingEl.addClass("vault-spotlight-setting-locked");
+			starredSetting.addExtraButton((btn) => btn.setIcon("lock").setDisabled(true).setTooltip("Pro feature"));
+			this.appendUpgrade(starredSetting);
+		}
 
 		new Setting(containerEl)
 			.setName("Prefer bookmarked files")
@@ -452,7 +461,7 @@ export class VaultSpotlightSettingTab extends PluginSettingTab {
 
 		new Setting(containerEl)
 			.setName("Currency rates")
-			.setDesc("One per line as CODE=rate, expressed in units per 1 USD (e.g. EUR=0.92). Used for offline currency conversion — you keep them current.")
+			.setDesc("One per line as CODE=rate, in units per 1 USD (e.g. EUR=0.92). Conversion works offline, so rates don't update by themselves. Until you add a currency here, it uses a built-in sample rate, and the result says so.")
 			.addTextArea((area) => {
 				area.setPlaceholder("USD=1\nEUR=0.92\nGBP=0.79");
 				area.setValue(this.plugin.settings.currencyRates);
@@ -806,7 +815,7 @@ export class VaultSpotlightSettingTab extends PluginSettingTab {
 		// a Pro-locked one.
 		new Setting(containerEl)
 			.setName("Saved workflows")
-			.setDesc(`Your one saved object: save a search (mode + query, plus optional scope) with ${mod}+S and re-run it from Browse. Free includes ${FREE_WORKFLOW_LIMIT}; Pro is unlimited and can load starters.`)
+			.setDesc(`Save a search (mode and query, plus an optional scope) with ${mod}+S and re-run it from Browse. Free includes ${FREE_WORKFLOW_LIMIT}; Pro is unlimited and can load starters.`)
 			.setHeading();
 		const workflowList = containerEl.createDiv();
 		const isProUser = this.plugin.settings.isPro;
@@ -867,6 +876,7 @@ export class VaultSpotlightSettingTab extends PluginSettingTab {
 					const wasLegacySearch = s.customSearches.some((entry) => entry.id === workflow.id);
 					s.workflowPresets = s.workflowPresets.filter((entry) => entry.id !== workflow.id);
 					s.customSearches = s.customSearches.filter((entry) => entry.id !== workflow.id);
+					s.searchProfiles = s.searchProfiles.filter((entry) => entry.id !== workflow.id);
 					s.pinnedCustomSearchIds = s.pinnedCustomSearchIds.filter((id) => id !== workflow.id);
 					// A command-exposed workflow also unregisters its custom-search-<id>
 					// command so a removed row can't leave a live (bindable) command.

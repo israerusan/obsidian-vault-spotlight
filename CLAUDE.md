@@ -14,8 +14,9 @@ capture, snippet insertion, and batch actions.
 - **Runtime target:** Obsidian desktop **and** mobile (`isDesktopOnly: false`,
   `minAppVersion: 1.5.0`). Do not assume Node/Electron/`child_process` is
   available at runtime — feature-detect it (ripgrep is the main case).
-- **Distribution:** ships as a single bundled `main.js` plus `manifest.json`,
-  `styles.css`, and `versions.json`. There is no separate asset pipeline.
+- **Distribution:** ships as a single bundled `main.js` plus `manifest.json` and
+  `styles.css` (the only release assets; `versions.json` stays in the repo for
+  Obsidian's updater). There is no separate asset pipeline.
 - **Licensing:** free core + a one-time **Pro** unlock. Pro is verified
   **offline** with Ed25519 signatures — no server, account, or network calls.
 
@@ -158,7 +159,8 @@ Releases are tag-driven. The workflow triggers on tags matching
 So a release bumps `package.json`, `manifest.json`, and appends to
 `versions.json` (version → minAppVersion) and `CHANGELOG.md`, then pushes a
 matching tag. CI builds, runs the tests, verifies the files, and publishes
-`main.js`, `manifest.json`, `styles.css`, `versions.json` as release assets.
+`main.js`, `manifest.json`, `styles.css` as release assets (Obsidian's review
+flags any other asset).
 
 ## Working in this repo
 

@@ -231,7 +231,7 @@ function makeDenseVault(nLines) {
 	}
 }
 
-// --- 9. Long-line retention: a match past column 500 survives (max-columns=2000) --
+// --- 9. Long-line retention: a match past column 500 survives (line cap 20000) --
 {
 	const results = await content.search("sentinelword", { useRipgrep: false, includeCanvas: false });
 	assert.ok(
@@ -346,6 +346,58 @@ if (rgInstalled) {
 		denseRg.dispose();
 	} finally {
 		fs.rmSync(denseDir, { recursive: true, force: true });
+	}
+
+	// 2.18 exact multi-word mode: a file with 600 lines holding only the longest
+	// word, then ONE line with both words. The old anchor + post-filter approach
+	// let rg's per-file cap fill with anchor-only lines and return nothing.
+	const lateDir = fs.mkdtempSync(path.join(os.tmpdir(), "vs-late-"));
+	try {
+		const filler = Array.from({ length: 600 }, (_, i) => `sprocketlong filler ${i}`).join("\n");
+		fs.writeFileSync(path.join(lateDir, "Late.md"), `# Late\n\n${filler}\ngadget and sprocketlong together\n`);
+		// Regex meta characters in words stay literal in exact mode.
+		fs.writeFileSync(path.join(lateDir, "Meta.md"), "notes on c++ (beta) release\nc+ beta only\n");
+		// A word past column 2,000 of an ordinary long paragraph (old line cap).
+		fs.writeFileSync(path.join(lateDir, "Long.md"), `${"word ".repeat(1200)}farpastcolumn end\n`);
+		// 7,000 CJK characters (21,000 UTF-8 bytes) then a word: inside the 20,000
+		// CHARACTER cap, past a 20,000 BYTE one. Both engines must find and show it.
+		fs.writeFileSync(path.join(lateDir, "Cjk.md"), `${"漢".repeat(7000)} cjkneedle\n`);
+		const lateRg = new ContentSearcher(loadVaultApp(lateDir).app, "rg");
+		const late = await lateRg.search("gadget sprocketlong", { useRipgrep: true, limit: 10 });
+		assert.ok(late.some((r) => r.engine === "ripgrep"), "late-match search ran through rg");
+		assert.equal(late.length, 1, "rg finds the one line with both words after 600 anchor-only lines");
+		assert.equal(late[0].line, 603, "…and it is the right line");
+		const reversed = await lateRg.search("sprocketlong gadget", { useRipgrep: true, limit: 10 });
+		assert.equal(reversed.length, 1, "word order in the query doesn't matter");
+		const meta = await lateRg.search("c++ (beta)", { useRipgrep: true, limit: 10 });
+		assert.deepEqual(meta.map((r) => r.line), [1], "c++ and (beta) match literally under rg");
+		const metaFallback = await lateRg.search("c++ (beta)", { useRipgrep: false, limit: 10 });
+		assert.deepEqual(metaFallback.map((r) => r.line), [1], "…same as the fallback");
+		for (const useRipgrep of [true, false]) {
+			const far = await lateRg.search("farpastcolumn", { useRipgrep, limit: 10 });
+			assert.equal(far.length, 1, `a word at column 6,000 is found (useRipgrep=${useRipgrep})`);
+			assert.ok(far[0].snippet.includes("farpastcolumn"), "…and its snippet shows it");
+		}
+		for (const useRipgrep of [true, false]) {
+			const cjk = await lateRg.search("cjkneedle", { useRipgrep, limit: 10 });
+			assert.equal(cjk.length, 1, `a word after 7,000 CJK characters is found (useRipgrep=${useRipgrep})`);
+			assert.ok(cjk[0].snippet.includes("cjkneedle"), `…and its snippet shows it (useRipgrep=${useRipgrep})`);
+		}
+		lateRg.dispose();
+	} finally {
+		fs.rmSync(lateDir, { recursive: true, force: true });
+	}
+
+	// A superseded search must not kill a newer one's rg process: start A, then
+	// B before A reaches rg; B must still get its results.
+	{
+		const slow = new ContentSearcher(app, "rg");
+		const a = slow.search("widget", { useRipgrep: true, includeCanvas: true, limit: 50 });
+		const b = slow.search("launch", { useRipgrep: true, includeCanvas: true, limit: 50 });
+		const [ra, rb] = await Promise.all([a, b]);
+		assert.deepEqual(ra, [], "the superseded search returns nothing");
+		assert.ok(rb.length > 0, "the newer search still gets its results");
+		slow.dispose();
 	}
 
 	rgSearcher.dispose();

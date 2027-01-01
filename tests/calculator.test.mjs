@@ -76,7 +76,24 @@ approx(evaluateExpression("-5 km to mi").value, -3.10685596, "negative linear-un
 // Inherited Object.prototype names are not units/currencies.
 assert.equal(evaluateExpression("1 constructor to m"), null, "inherited 'constructor' is not a unit");
 assert.equal(evaluateExpression("1 toString to valueOf"), null, "inherited names are not currencies");
-// Unary minus binds tighter than ^ by design (spreadsheet convention; see calculator.mjs).
-assert.equal(evaluateExpression("-2^2")?.value, 4, "-2^2 is (-2)^2 by design");
+// Unary minus binds LOOSER than ^, as in Raycast, Spotlight, Google and Python:
+// -2^2 is -(2^2). Parens give the other reading, and 2^-3 still works.
+assert.equal(evaluateExpression("-2^2")?.value, -4, "-2^2 is -(2^2)");
+assert.equal(evaluateExpression("(-2)^2")?.value, 4, "(-2)^2 is 4");
+assert.equal(evaluateExpression("-(2)^2")?.value, -4, "-(2)^2 is -4");
+assert.equal(evaluateExpression("-(3 + 4) * 2")?.value, -14, "unary before parens then *");
+approx(evaluateExpression("2^-3").value, 0.125, "negative exponent");
+
+// Currency results say whether they used the user's rates or the built-in samples.
+{
+	const { userCurrencyCodes } = await import("../src/core/calculator.mjs");
+	assert.equal(evaluateExpression("40 usd to eur").customRates, false, "no user rates -> built-in sample rates");
+	const mine = "EUR=0.95\nbad line\nGBP=0";
+	assert.deepEqual(userCurrencyCodes(mine), ["eur"], "only valid, positive user rates count");
+	const r = evaluateExpression("40 usd to eur", { rates: parseCurrencyRates(mine), customCodes: userCurrencyCodes(mine) });
+	assert.equal(r.customRates, true, "USD (the base) and a user-set EUR -> the user's rates");
+	approx(r.value, 38, "the user's EUR rate is used");
+	assert.equal(evaluateExpression("40 eur to jpy", { customCodes: ["eur"] }).customRates, false, "one side still a sample rate");
+}
 
 console.log("calculator tests passed");

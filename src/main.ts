@@ -1,4 +1,5 @@
-import { Notice, Plugin, TFile } from "obsidian";
+import { Notice, Plugin, TFile, normalizePath } from "obsidian";
+import { SerialWriter, loadSettingsFile } from "./settingsStore";
 import {
 	DEFAULT_SETTINGS,
 	MAX_CUSTOM_SEARCHES,
@@ -79,7 +80,7 @@ export default class VaultSpotlightPlugin extends Plugin {
 		});
 		this.addCommand({
 			id: "run-action",
-			name: "Run action",
+			name: "Search and run Obsidian actions",
 			callback: () => this.openSpotlight("", "commands"),
 		});
 		this.addCommand({
@@ -508,7 +509,7 @@ export default class VaultSpotlightPlugin extends Plugin {
 	}
 
 	async loadSettings(): Promise<void> {
-		const data: unknown = await this.loadData();
+		const data: unknown = await this.readStoredSettings();
 		const loaded =
 			data !== null && typeof data === "object" ? (data as Partial<VaultSpotlightSettings>) : {};
 		// Strip a JSON-injected "__proto__" key before the assign below. JSON.parse
@@ -649,6 +650,26 @@ export default class VaultSpotlightPlugin extends Plugin {
 		if (!Array.isArray(loaded.savedWorkflows)) {
 			this.settings.savedWorkflows = normalizeSavedWorkflows(buildSavedWorkflows(this.settings));
 			if (this.settings.schemaVersion < 1) this.settings.schemaVersion = 1;
+		} else {
+			// Profiles and smart collections created AFTER the one-time migration
+			// (the old "Save current setup as profile" action kept writing the legacy
+			// list) showed in Browse with no way to edit or delete them. Fold any
+			// that savedWorkflows doesn't have yet into it, once, by id.
+			const have = new Set(this.settings.savedWorkflows.map((w) => w.id));
+			const legacyIds = new Set([
+				...this.settings.searchProfiles.map((p) => p.id),
+				...this.settings.customSearches.map((c) => c.id),
+			]);
+			const orphans = normalizeSavedWorkflows(
+				buildSavedWorkflows({
+					searchProfiles: this.settings.searchProfiles,
+					customSearches: this.settings.customSearches,
+					pinnedCustomSearchIds: this.settings.pinnedCustomSearchIds,
+				})
+			).filter((w) => legacyIds.has(w.id) && !have.has(w.id));
+			if (orphans.length > 0) {
+				this.settings.savedWorkflows = normalizeSavedWorkflows([...this.settings.savedWorkflows, ...orphans]);
+			}
 		}
 
 		// Enforce caps against what was loaded from disk.
@@ -672,20 +693,76 @@ export default class VaultSpotlightPlugin extends Plugin {
 		}
 	}
 
-	// Serialize writes: overlapping saveData calls (e.g. per-keystroke license
-	// verification) could otherwise finish out of order, letting a stale
-	// serialization win on disk.
+	/**
+	 * True when data.json exists but could neither be read nor copied aside.
+	 * Every save is then skipped for the session: the first one would replace
+	 * the user's only copy of their workflows, pins and license with defaults.
+	 */
+	private holdWrites = false;
+	/** One write at a time, newest state last (see SerialWriter): overlapping
+	 * saves (e.g. per-keystroke license checks) can't land out of order. */
+	private settingsWriter: SerialWriter | null = null;
+	/** Throttles the save-failure notice: a failing disk fails every save. */
+	private lastSaveFailureNotice = 0;
+	/** Fallback chain for hosts without a plugin folder (tests). */
 	private savePromise: Promise<void> = Promise.resolve();
 
+	/** The plugin folder, or null outside a real install (then the stock API is used). */
+	private settingsDir(): string | null {
+		const dir = this.manifest?.dir;
+		return dir && this.app.vault?.adapter ? normalizePath(dir) : null;
+	}
+
+	/**
+	 * data.json through the adapter, NOT `loadData`, which resolves `undefined`
+	 * for a corrupt file and so can't tell "unreadable" from "fresh install".
+	 * See src/settingsStore.ts.
+	 */
+	private async readStoredSettings(): Promise<unknown> {
+		const dir = this.settingsDir();
+		if (!dir) return this.loadData();
+		const outcome = await loadSettingsFile(this.app.vault.adapter, dir, Date.now());
+		if (outcome.kind === "ok") return outcome.data;
+		console.error("[VaultSpotlight] could not read settings", outcome.error);
+		if (outcome.kind === "recovered") {
+			new Notice(
+				`Vault Spotlight: your settings could not be read, so defaults are in use. The unreadable file was kept as ${outcome.backupPath}.`,
+				15000,
+			);
+		} else {
+			this.holdWrites = true;
+			new Notice(
+				"Vault Spotlight: your settings could not be read. To protect them, nothing will be saved until you reload Obsidian.",
+				15000,
+			);
+		}
+		return null;
+	}
+
 	async saveSettings(): Promise<void> {
-		this.savePromise = this.savePromise.then(async () => {
-			try {
-				await this.saveData(this.settings);
-			} catch (err) {
+		if (this.holdWrites) return;
+		const dir = this.settingsDir();
+		if (!dir) {
+			this.savePromise = this.savePromise.then(() => this.saveData(this.settings)).catch((err) => {
 				console.error("[VaultSpotlight] failed to save settings", err);
+			});
+			return this.savePromise;
+		}
+		// Through the adapter, NOT `saveData`, which swallows write errors. Still
+		// never rejects to its callers (mostly UI handlers): the failure is
+		// reported here instead of vanishing.
+		const adapter = this.app.vault.adapter;
+		this.settingsWriter ??= new SerialWriter((data) => adapter.write(`${dir}/data.json`, data));
+		try {
+			await this.settingsWriter.write(() => JSON.stringify(this.settings, null, 2));
+		} catch (err) {
+			console.error("[VaultSpotlight] could not save settings", err);
+			const now = Date.now();
+			if (now - this.lastSaveFailureNotice > 10000) {
+				this.lastSaveFailureNotice = now;
+				new Notice("Vault Spotlight: your settings could not be saved. See the console for the cause.");
 			}
-		});
-		return this.savePromise;
+		}
 	}
 }
 

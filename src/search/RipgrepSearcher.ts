@@ -61,6 +61,21 @@ function candidateCommands(configured: string): string[] {
 	return Array.from(new Set(candidates));
 }
 
+/** Escape a word for ripgrep's (Rust) regex syntax: exactly its meta characters. */
+export function escapeRegex(word: string): string {
+	return word.replace(/[\\.+*?()|[\]{}^$#&\-~]/g, "\\$&");
+}
+
+/** Every ordering of `items` (callers keep it to 3 items: at most 6 orders). */
+function permutations<T>(items: T[]): T[][] {
+	if (items.length <= 1) return [items];
+	const out: T[][] = [];
+	items.forEach((item, i) => {
+		for (const rest of permutations([...items.slice(0, i), ...items.slice(i + 1)])) out.push([item, ...rest]);
+	});
+	return out;
+}
+
 export class RipgrepSearcher {
 	/** The command that answered `--version`, or null when none did. */
 	private resolvedCommand: string | null | undefined = undefined;
@@ -127,6 +142,8 @@ export class RipgrepSearcher {
 		options: {
 			limit: number;
 			excludeFolders?: string[];
+			/** False once a newer search started; checked before this one spawns rg. */
+			isCurrent?: () => boolean;
 		}
 	): Promise<ContentSearchResult[] | null> {
 		// DNF groups: AND within a group, OR across groups (see parseContentQuery).
@@ -145,6 +162,16 @@ export class RipgrepSearcher {
 		// below, since rg's default regex engine can't express unordered "contains
 		// all" per group.
 		const anchors = Array.from(new Set(groups.map((g) => g.reduce((a, b) => (b.length >= a.length ? b : a)))));
+		// Exact mode: when every group has at most 3 words, ask rg for the group
+		// itself — every word order as a regex alternation ("a.*b|b.*a"; 3 words
+		// = 6 orders). Then each line rg emits already satisfies a group, so the
+		// per-file cap can't fill up with anchor-only lines and hide the one line
+		// that has all the words (which the anchor + post-filter approach below
+		// did in a file with 500+ lines holding only the longest word).
+		const exact = groups.every((g) => g.length <= 3);
+		const patterns = exact
+			? groups.map((g) => permutations(g.map(escapeRegex)).map((order) => order.join(".*")).join("|"))
+			: anchors;
 		// Post-filtering is needed whenever a single anchor per line can't prove the
 		// whole query: multiple OR groups (a line matching anchor A might not satisfy
 		// group A's other tokens) or any group with more than one token.
@@ -155,7 +182,8 @@ export class RipgrepSearcher {
 			// Treat the query literally, matching the vault/canvas fallback's
 			// String.includes semantics. Without this, regex metacharacters give
 			// different (or invalid → empty) results depending on rg availability.
-			"--fixed-strings",
+			// Exact mode builds real regexes instead, from escaped words.
+			...(exact ? [] : ["--fixed-strings"]),
 			"--line-number",
 			"--no-heading",
 			"--color",
@@ -178,15 +206,17 @@ export class RipgrepSearcher {
 			// meaning a file would need more anchor hits than the fallback ever
 			// considers before rg could return fewer results. maxBuffer overflow is
 			// handled gracefully downstream.
-			needsPostFilter ? String(Math.max(options.limit * 10, 500)) : String(options.limit),
+			needsPostFilter && !exact ? String(Math.max(options.limit * 10, 500)) : String(options.limit),
 			// Cap line length so a minified/one-line file can't blow maxBuffer.
 			// `--max-columns-preview` still prints a usable prefix of an over-long line
 			// instead of an "omitted" notice, so the AND filter and snippet below see
-			// real text. Kept equal to MAX_INDEXED_LINE_LEN (the fallback/worker line
-			// cap) so a match in columns 501–2000 doesn't exist on mobile/fallback yet
-			// vanish under ripgrep.
+			// real text. rg counts BYTES, the fallback counts characters, so the rg
+			// cap is 4 bytes (the UTF-8 maximum) per character: rg always hands back
+			// at least the MAX_INDEXED_LINE_LEN characters the fallback indexes, and
+			// parseOutput cuts each line to exactly that many before matching, so a
+			// long CJK line matches the same way under both engines.
 			"--max-columns",
-			String(MAX_INDEXED_LINE_LEN),
+			String(MAX_INDEXED_LINE_LEN * 4),
 			"--max-columns-preview",
 			// Markdown only. Canvas (single-line JSON) and Bases (YAML) are
 			// searched by their structure-aware searchers in ContentSearcher, not
@@ -212,13 +242,18 @@ export class RipgrepSearcher {
 		// One `-e` fixed-string pattern per group anchor gives OR across groups at
 		// the rg level. Search "." with cwd=vaultPath so rg emits vault-relative
 		// paths that map straight onto TFile.path (no absolute-prefix parsing).
-		for (const anchor of anchors) args.push("-e", anchor);
+		for (const pattern of patterns) args.push("-e", pattern);
 		args.push("--", ".");
 
-		// Per-group AND post-filter (a line matches if it satisfies ANY group), or
-		// null when the single-anchor rg match already proves the whole query.
-		const needAnyGroup = needsPostFilter ? groups.map((g) => g.map((t) => t.toLowerCase())) : null;
+		// Per-group AND post-filter (a line matches if it satisfies ANY group). Run
+		// on EVERY line, even when rg's own match proves the query: parseOutput
+		// first cuts the line to the fallback's MAX_INDEXED_LINE_LEN characters, and
+		// a match rg found past that point doesn't exist for the fallback either.
+		const needAnyGroup = groups.map((g) => g.map((t) => t.toLowerCase()));
 
+		// resolveCommand() above may have awaited; if a newer search started
+		// meanwhile, stop here rather than kill ITS process below.
+		if (options.isCurrent && !options.isCurrent()) return [];
 		// A new keystroke supersedes any still-running search: kill it so fast
 		// typing can't stack up concurrent full-vault rg processes.
 		this.dispose();
@@ -300,7 +335,7 @@ export class RipgrepSearcher {
 	private parseOutput(
 		output: string,
 		limit: number,
-		needAnyGroup: string[][] | null
+		needAnyGroup: string[][]
 	): ContentSearchResult[] {
 		const results: ContentSearchResult[] = [];
 		const lines = output.split("\n").filter(Boolean);
@@ -316,15 +351,16 @@ export class RipgrepSearcher {
 			// BYTES — so a shorter non-ASCII line can carry it too). It isn't note
 			// text: left in, it showed in snippets (rg engine only) and could even
 			// satisfy the token post-filter below ("omitted", "line").
-			const snippet = resolved.snippet.replace(/ ?\[\.\.\. omitted end of long line\]\s*$/, "");
+			// Then cut to the fallback's per-line cap, in characters (see --max-columns).
+			const snippet = resolved.snippet
+				.replace(/ ?\[\.\.\. omitted end of long line\]\s*$/, "")
+				.slice(0, MAX_INDEXED_LINE_LEN);
 
-			// DNF post-filter: rg only guaranteed one anchor per line, so keep the
-			// line only if it fully satisfies ANY group (every token of that group
-			// present) — mirroring the in-process fallback's groups.some(g=>g.every()).
-			if (needAnyGroup) {
-				const low = snippet.toLowerCase();
-				if (!needAnyGroup.some((g) => g.every((tk) => low.includes(tk)))) continue;
-			}
+			// DNF post-filter: keep the line only if what the fallback would index
+			// fully satisfies ANY group (every token of that group present) —
+			// mirroring the in-process fallback's groups.some(g=>g.every()).
+			const low = snippet.toLowerCase();
+			if (!needAnyGroup.some((g) => g.every((tk) => low.includes(tk)))) continue;
 
 			results.push({
 				file,

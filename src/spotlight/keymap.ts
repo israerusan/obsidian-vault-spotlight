@@ -196,12 +196,18 @@ export function registerSpotlightScope(
 
 	if (!isPro) return;
 
-	scope.register(["Mod"], " ", (evt) => {
+	// Mod+Space checks a row. macOS keeps Cmd+Space for its own Spotlight, so
+	// Obsidian never sees it there: Mod+Shift+Space does the same everywhere, and
+	// the Mac hints show that one (modalCopy selectKeys). Clicking or tapping the
+	// check box at the row's left works too (layout.ts).
+	const toggleCheck = (evt: KeyboardEvent): boolean => {
 		if (evt.isComposing || isHelpOpen()) return true;
 		evt.preventDefault();
 		actions.toggleCheck();
 		return false;
-	});
+	};
+	scope.register(["Mod"], " ", toggleCheck);
+	scope.register(["Mod", "Shift"], " ", toggleCheck);
 	scope.register(["Mod"], "d", (evt) => {
 		if (evt.isComposing || isHelpOpen()) return true;
 		evt.preventDefault();

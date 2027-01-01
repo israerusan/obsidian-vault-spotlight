@@ -2,7 +2,7 @@ import assert from "assert";
 import fs from "fs";
 import path from "path";
 import { fileURLToPath } from "url";
-import { canSaveWorkflowPreset, FREE_WORKFLOW_LIMIT as PRESET_LIMIT } from "../src/core/workflowPresets.mjs";
+import { FREE_WORKFLOW_LIMIT as PRESET_LIMIT } from "../src/core/workflowPresets.mjs";
 import {
 	FEATURES,
 	FREE_WORKFLOW_LIMIT,
@@ -60,9 +60,6 @@ const modSaveIdx = keymapSrc.indexOf('scope.register(["Mod"], "s"');
 const proShortcutIdx = keymapSrc.indexOf('scope.register(["Mod"], " "');
 assert.ok(modSaveIdx !== -1 && proShortcutIdx !== -1, "keymap should register Mod+S and the Pro-only Mod+Space shortcut");
 assert.ok(modSaveIdx < proShortcutIdx, "Mod+S (save workflow) must be registered before the Pro-only shortcuts so free users can save workflows");
-assert.equal(canSaveWorkflowPreset([], false), true, "free tier can save its first workflow");
-assert.equal(canSaveWorkflowPreset([{}, {}], false), false, "free tier is capped at the free workflow limit");
-assert.equal(canSaveWorkflowPreset([], true), true, "Pro can always save a workflow");
 // Regression (critique #2): the orphaned custom-search create path is retired,
 // not silently dead — Mod+S saves a workflow for everyone instead.
 assert.ok(!spotlight.includes("saveCustomSearch"), "the dead saveCustomSearch path should be removed, not left unreachable");

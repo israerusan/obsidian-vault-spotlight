@@ -84,7 +84,9 @@ export class CaptureController {
 	/**
 	 * Build the initial content for a NEW daily note by expanding the user's
 	 * configured Daily Notes / Periodic Notes template. Returns "" when no template
-	 * is configured or the file can't be read, so creation still works everywhere.
+	 * is configured or the file doesn't exist. A template that exists but can't be
+	 * READ throws TemplateReadError instead: creating the note blank and reporting
+	 * success left a template-less daily note the user had to notice and fix.
 	 */
 	private async dailyTemplateContent(ms: number): Promise<string> {
 		const { format, template } = this.dailyNoteConfig();
@@ -95,8 +97,8 @@ export class CaptureController {
 		let raw: string;
 		try {
 			raw = await this.app.vault.cachedRead(file);
-		} catch {
-			return "";
+		} catch (err) {
+			throw new TemplateReadError(file.path, err);
 		}
 		const when = formatMoment(ms);
 		const title = when.format(format);
@@ -134,7 +136,11 @@ export class CaptureController {
 			}
 		} catch (err) {
 			console.error("[VaultSpotlight] open daily note failed", err);
-			new Notice("Vault Spotlight: could not open the daily note.");
+			new Notice(
+				err instanceof TemplateReadError
+					? `Vault Spotlight: the daily note wasn't created because its template "${err.path}" could not be read.`
+					: "Vault Spotlight: could not open the daily note. See the developer console for the cause."
+			);
 		}
 	}
 
@@ -176,7 +182,13 @@ export class CaptureController {
 			}
 		} catch (err) {
 			console.error("[VaultSpotlight] capture failed", err);
-			new Notice("Vault Spotlight: capture failed.");
+			// The modal is already closed, so the notice carries the text: a failed
+			// capture must never silently lose what the user typed.
+			const reason =
+				err instanceof TemplateReadError
+					? `the daily-note template "${err.path}" could not be read`
+					: "see the developer console for the cause";
+			new Notice(`Vault Spotlight: capture failed (${reason}). Not saved: "${text}"`, 15000);
 		}
 	}
 
@@ -223,5 +235,15 @@ export class CaptureController {
 		this.host.close();
 		editor.replaceSelection(item.result);
 		editor.focus();
+	}
+}
+
+/** The configured daily-note template exists but could not be read. */
+class TemplateReadError extends Error {
+	constructor(
+		readonly path: string,
+		readonly cause: unknown
+	) {
+		super(`could not read template ${path}`);
 	}
 }

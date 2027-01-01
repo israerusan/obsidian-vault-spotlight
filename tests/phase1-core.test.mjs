@@ -2,7 +2,6 @@ import assert from "assert";
 import { fuzzyMatch } from "../src/core/fuzzy.mjs";
 import {
   STARTER_WORKFLOWS,
-  canSaveWorkflowPreset,
   createWorkflowPreset,
   ensureStarterWorkflows,
   normalizeWorkflowPresets,
@@ -36,9 +35,6 @@ const starterOnly = ensureStarterWorkflows([]);
 assert.equal(starterOnly.length, STARTER_WORKFLOWS.length, "starter workflows should appear when the user has none");
 assert.equal(ensureStarterWorkflows(presets).length, presets.length, "real workflows should suppress starter examples");
 
-assert.equal(canSaveWorkflowPreset([], false), true, "free users can save the first workflow");
-assert.equal(canSaveWorkflowPreset([{ id: "1" }, { id: "2" }], false), false, "free users are capped at two workflows");
-assert.equal(canSaveWorkflowPreset([{ id: "1" }, { id: "2" }], true), true, "Pro users can exceed the free workflow cap");
 
 const created = createWorkflowPreset("Client triage", "content", "> acme", {
   pinned: true,

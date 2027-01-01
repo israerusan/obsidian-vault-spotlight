@@ -153,15 +153,12 @@ function tokenizeMath(input) {
 }
 
 function evalMathTokens(tokens) {
-	// Shunting-yard with a real unary-minus operator (binds tighter than ^,
-	// right-associative) so expressions like 2*-3 and 2^-3 evaluate correctly.
+	// Shunting-yard with a real unary-minus operator. It binds tighter than * / %
+	// but LOOSER than ^, the usual math convention: -2^2 is -(2^2) = -4, while
+	// 2^-3 (unary on the right of ^) still works, as do 2*-3 and -(3+4).
 	const output = [];
 	const ops = [];
 	let prevWasValue = false;
-	// Emit any unary operators sitting on top of the stack (they bind tightest).
-	const drainUnary = () => {
-		while (ops.length && ops[ops.length - 1].type === "unary") output.push(ops.pop());
-	};
 	for (let k = 0; k < tokens.length; k++) {
 		const t = tokens[k];
 		if (t.type === "num") {
@@ -178,7 +175,12 @@ function evalMathTokens(tokens) {
 			const o1 = OPERATORS[op];
 			while (ops.length) {
 				const top = ops[ops.length - 1];
-				if (top.type === "unary") { output.push(ops.pop()); continue; }
+				if (top.type === "unary") {
+					// ^ outranks unary minus: leave it on the stack so it negates the power.
+					if (op === "^") break;
+					output.push(ops.pop());
+					continue;
+				}
 				if (top.type !== "op") break;
 				const o2 = OPERATORS[top.value];
 				if ((o1.assoc === "left" && o1.prec <= o2.prec) || (o1.assoc === "right" && o1.prec < o2.prec)) {
@@ -198,7 +200,8 @@ function evalMathTokens(tokens) {
 				output.push(top.type === "unary" ? { type: "unary" } : { op: top.value });
 			}
 			if (!found) return null; // mismatched parens
-			drainUnary(); // a unary immediately before the ( applies to its result
+			// A unary before the ( stays on the stack: the next binary operator (or
+			// the end) applies it, so -(2)^2 is -4 like -2^2.
 			prevWasValue = true;
 		}
 	}
@@ -265,7 +268,7 @@ function evaluatePercent(input) {
 // --- Unit / currency conversion ---------------------------------------------
 
 /** "10 km to mi", "40 usd in eur", "72f to c". */
-function evaluateConversion(input, rates) {
+function evaluateConversion(input, rates, customCodes = new Set()) {
 	const match = input
 		.toLowerCase()
 		// Allow a leading minus so negative quantities parse — temperature is the
@@ -297,7 +300,14 @@ function evaluateConversion(input, rates) {
 	// Currency
 	if (Object.prototype.hasOwnProperty.call(rates, from) && Object.prototype.hasOwnProperty.call(rates, to)) {
 		const out = (value * rates[to]) / rates[from];
-		return { value: out, kind: "currency", formatted: `${formatNumber(out)} ${to.toUpperCase()}` };
+		// USD is the base (1 by definition), so it never needs a user rate.
+		const mine = (code) => code === "usd" || customCodes.has(code);
+		return {
+			value: out,
+			kind: "currency",
+			formatted: `${formatNumber(out)} ${to.toUpperCase()}`,
+			customRates: mine(from) && mine(to),
+		};
 	}
 	return null;
 }
@@ -316,7 +326,7 @@ export function evaluateExpression(rawInput, options = {}) {
 	const rates = { ...DEFAULT_CURRENCY_RATES, ...(options.rates ?? {}) };
 
 	// 1. Conversions ("10 km to mi", "40 usd in eur", "72f to c")
-	const conversion = evaluateConversion(input, rates);
+	const conversion = evaluateConversion(input, rates, new Set((options.customCodes ?? []).map((c) => String(c).toLowerCase())));
 	if (conversion) {
 		return {
 			ok: true,
@@ -324,6 +334,7 @@ export function evaluateExpression(rawInput, options = {}) {
 			value: conversion.value,
 			formatted: conversion.formatted,
 			expression: input,
+			...(conversion.kind === "currency" ? { customRates: conversion.customRates } : {}),
 		};
 	}
 
@@ -360,6 +371,16 @@ export function evaluateExpression(rawInput, options = {}) {
  *
  * @param {string} raw
  */
+export function userCurrencyCodes(raw) {
+	if (typeof raw !== "string") return [];
+	const codes = [];
+	for (const line of raw.split("\n")) {
+		const match = line.match(/^\s*([a-zA-Z]{2,5})\s*[=:]\s*([\d.]+)\s*$/);
+		if (match && Number(match[2]) > 0) codes.push(match[1].toLowerCase());
+	}
+	return codes;
+}
+
 export function parseCurrencyRates(raw) {
 	const rates = { ...DEFAULT_CURRENCY_RATES };
 	if (typeof raw !== "string") return rates;

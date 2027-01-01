@@ -31,6 +31,30 @@ const inlineStripped = removeInlineTag("Body #client here\nAnd #client", "client
 assert.ok(!inlineStripped.includes("#client"), "should remove inline tag occurrences");
 assert.ok(inlineStripped.includes("Body") && inlineStripped.includes("here"), "should keep surrounding text");
 assert.ok(removeInlineTag("See #clients list", "client").includes("#clients"), "must not clip longer tags");
+// 2.18: only real inline tags. Frontmatter, fenced and inline code are left alone,
+// case doesn't matter, punctuation ends a tag, and untouched lines keep their bytes.
+{
+	const note = [
+		"---",
+		'title: "#client meeting"',
+		"---",
+		"Met #Client, then #client-log and #client/acme.",
+		"hard break here  ",
+		"```",
+		"#client",
+		"```",
+		"keep `#client` in code",
+		"(#client) end #client",
+	].join("\n");
+	const out = removeInlineTag(note, "client").split("\n");
+	assert.equal(out[1], 'title: "#client meeting"', "frontmatter text is untouched");
+	assert.equal(out[3], "Met, then #client-log and #client/acme.", "case-insensitive; punctuation ends the tag; longer tags stay");
+	assert.equal(out[4], "hard break here  ", "a Markdown hard break on another line survives");
+	assert.equal(out[6], "#client", "fenced code is untouched");
+	assert.equal(out[8], "keep `#client` in code", "inline code is untouched");
+	assert.equal(out[9], "() end", "tags in parentheses and at the end of a line go");
+	assert.equal(removeInlineTag("#client first", "client"), "first", "a tag at the start of a line goes with its space");
+}
 
 const moc = buildMocMarkdown([
 	{ link: "[[Projects/Roadmap]]", folder: "Projects", tags: ["client"], snippet: "Launch plan" },

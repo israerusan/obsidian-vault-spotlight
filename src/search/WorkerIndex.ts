@@ -121,25 +121,68 @@ export class WorkerIndex {
 		return build;
 	}
 
+	/** True while a scan is running in the worker. */
+	private scanning = false;
+	/**
+	 * The newest search asked for while a scan was running. The worker scans
+	 * synchronously and can't be interrupted, so each debounced keystroke used to
+	 * queue another full-vault scan behind the last one; on a big vault the
+	 * current query waited behind obsolete ones (and could time out). Now only
+	 * the newest waiting request runs next, and any it replaces resolves [] (its
+	 * caller is already stale and discards the result).
+	 */
+	private queued: { run: () => void; resolve: (rows: WorkerIndexRow[]) => void; reject: (err: Error) => void } | null = null;
+
 	async search(groups: string[][], limit: number, excluded: string[]): Promise<WorkerIndexRow[]> {
 		await this.ensureBuilt();
 		return new Promise<WorkerIndexRow[]>((resolve, reject) => {
+			const run = (): void => this.scan(groups, limit, excluded, resolve, reject);
+			if (!this.scanning) {
+				run();
+				return;
+			}
+			this.queued?.resolve([]);
+			this.queued = { run, resolve, reject };
+		});
+	}
+
+	private scanDone(): void {
+		this.scanning = false;
+		const next = this.queued;
+		this.queued = null;
+		next?.run();
+	}
+
+	private scan(
+		groups: string[][],
+		limit: number,
+		excluded: string[],
+		resolve: (rows: WorkerIndexRow[]) => void,
+		reject: (err: Error) => void
+	): void {
+		this.scanning = true;
+		{
 			const id = this.nextId++;
 			// A worker killed by the OS fires no error event — without a timeout
 			// this promise would hang forever and content mode would be stuck on
 			// the loading skeleton with the fallback path unreachable.
 			const timer = window.setTimeout(() => {
-				if (this.pending.delete(id)) reject(new WorkerTimeoutError("content index worker timed out"));
+				if (this.pending.delete(id)) {
+					reject(new WorkerTimeoutError("content index worker timed out"));
+					this.scanDone();
+				}
 			}, this.warm ? WARM_SEARCH_TIMEOUT_MS : COLD_SEARCH_TIMEOUT_MS);
 			this.pending.set(id, {
 				resolve: (rows) => {
 					window.clearTimeout(timer);
 					this.warm = true;
 					resolve(rows);
+					this.scanDone();
 				},
 				reject: (err) => {
 					window.clearTimeout(timer);
 					reject(err);
+					this.scanDone();
 				},
 			});
 			try {
@@ -148,8 +191,9 @@ export class WorkerIndex {
 				window.clearTimeout(timer);
 				this.pending.delete(id);
 				reject(err instanceof Error ? err : new Error(String(err)));
+				this.scanDone();
 			}
-		});
+		}
 	}
 
 	async updateFile(file: TFile): Promise<void> {
@@ -191,7 +235,13 @@ export class WorkerIndex {
 	}
 
 	private failPending(error: Error): void {
-		for (const entry of Array.from(this.pending.values())) entry.reject(error);
+		// Drop the queued request first: rejecting an in-flight one runs
+		// scanDone(), which would otherwise start the queued scan on a dead worker.
+		const queued = this.queued;
+		this.queued = null;
+		queued?.reject(error);
+		const entries = Array.from(this.pending.values());
 		this.pending.clear();
+		for (const entry of entries) entry.reject(error);
 	}
 }

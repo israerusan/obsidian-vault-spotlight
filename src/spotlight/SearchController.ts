@@ -12,7 +12,7 @@ import { getVaultFileKind, isPathExcluded, normalizeExcludeFolders } from "../se
 import { activeProfile, type CoreSearchProfile } from "../core/searchProfiles.mjs";
 import { resolveSavedWorkflows, type SavedWorkflow } from "../core/savedWorkflows.mjs";
 import { findBacklinks, findOutlinks } from "../core/linkGraph.mjs";
-import { evaluateExpression, parseCurrencyRates } from "../core/calculator.mjs";
+import { evaluateExpression, parseCurrencyRates, userCurrencyCodes } from "../core/calculator.mjs";
 import { parseNaturalDate } from "../core/naturalDates.mjs";
 import { describeCaptureTarget } from "../core/modalCopy.mjs";
 import { isProOnlyMode } from "../core/featureGates.mjs";
@@ -372,6 +372,12 @@ export class SearchController {
 				});
 				if (generation !== this.searchGeneration) return;
 				this.items = buildHeadingItems(headingResults);
+				if (this.items.length === 0 && !body.trim()) {
+					this.isLoading = false;
+					this.host.renderEmptyState("heading", "No headings yet", "Headings in your notes will show up here to jump to.");
+					this.host.updateStatus(0);
+					return;
+				}
 			} else if (mode === "symbols") {
 				const target = this.host.drillFile() ?? this.app.workspace.getActiveFile();
 				this.host.setBadge(target ? `Symbols · ${target.basename}` : "Symbols", "is-content");
@@ -389,6 +395,13 @@ export class SearchController {
 				const symbolResults = this.symbolSearcher.search(target, body, SYMBOL_LIMIT, this.plugin.settings.ranking.ignoreDiacritics);
 				if (generation !== this.searchGeneration) return;
 				this.items = buildSymbolItems(symbolResults);
+				if (this.items.length === 0) {
+					this.isLoading = false;
+					if (body) this.host.renderEmptyState("search", "No matching symbols", `Nothing in ${target.basename} matches. Try a shorter query.`);
+					else this.host.renderEmptyState("heading", "Nothing to outline", `${target.basename} has no headings, links, tags or block ids yet.`);
+					this.host.updateStatus(0);
+					return;
+				}
 			} else if (mode === "editors") {
 				this.host.setBadge("Editors", "is-content");
 				const editorResults = this.editorSearcher.search(body, RESULT_LIMIT, this.plugin.settings.ranking.ignoreDiacritics);
@@ -405,7 +418,7 @@ export class SearchController {
 				this.items = this.folderItems(body);
 				if (this.items.length === 0) {
 					this.isLoading = false;
-					this.host.renderEmptyState("folder", "No matching folders", "Press Enter on a folder to browse its files.");
+					this.host.renderEmptyState("folder", "No matching folders", body ? "Try a shorter name." : "This vault has no folders yet.");
 					this.host.updateStatus(0);
 					return;
 				}
@@ -488,6 +501,7 @@ export class SearchController {
 					if (this.plugin.settings.showHomeActions) {
 						const quickActions: ResultItem[] = homeActionDescriptors({
 							enableDateJump: this.plugin.settings.enableDateJump,
+							inbox: this.plugin.settings.isPro && this.plugin.settings.captureInboxPath.trim().length > 0,
 						}).map((descriptor) => ({
 							kind: "quickaction",
 							action: descriptor.action,
@@ -654,6 +668,11 @@ export class SearchController {
 		return parseCurrencyRates(this.plugin.settings.currencyRates);
 	}
 
+	/** Currency codes the user set in settings (the rest are built-in samples). */
+	private customCurrencyCodes(): string[] {
+		return userCurrencyCodes(this.plugin.settings.currencyRates);
+	}
+
 	/**
 	 * Ambient calculator / natural-language date rows for the files mode. Returns
 	 * at most one row (a calculation takes precedence over a date), or none when
@@ -672,11 +691,13 @@ export class SearchController {
 			}
 		}
 		if (this.plugin.settings.enableCalculator) {
-			const calc = evaluateExpression(text, { rates: this.currencyRates() });
+			const calc = evaluateExpression(text, { rates: this.currencyRates(), customCodes: this.customCurrencyCodes() });
 			if (calc) {
 				const detail =
 					calc.kind === "currency"
-						? "Currency · your rates"
+						? calc.customRates
+							? "Currency · your rates"
+							: "Currency · built-in sample rates (set your own in settings)"
 						: calc.kind === "unit"
 							? "Unit conversion"
 							: calc.kind === "temp"

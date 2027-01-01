@@ -17,7 +17,6 @@ export const MAX_WORKFLOW_PRESETS: number;
 export const STARTER_WORKFLOWS: WorkflowPreset[];
 export function normalizeWorkflowPresets(raw: unknown): WorkflowPreset[];
 export function ensureStarterWorkflows(workflows: unknown): WorkflowPreset[];
-export function canSaveWorkflowPreset(workflows: unknown, isPro: boolean): boolean;
 export function createWorkflowPreset(
 	name: string,
 	mode: string,

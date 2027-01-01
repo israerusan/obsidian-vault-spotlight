@@ -3,7 +3,7 @@ import { renderHighlightedText } from "../search/fuzzy";
 import { getVaultFileKind, iconForFileKind } from "../search/vaultFiles";
 import { iconForSymbolType } from "../search/SymbolSearcher";
 import { buildFileDecorations } from "../core/resultDecorators.mjs";
-import { getShortcutHints } from "../core/modalCopy.mjs";
+import { getAltLabel, getShortcutHints } from "../core/modalCopy.mjs";
 import { capitalize, itemFile, type ResultItem } from "./resultTypes";
 
 export interface ResultRowOptions {
@@ -254,8 +254,12 @@ export function renderResultList(
 		}
 
 		if (ctx.isPro && file) {
+			// Clickable/tappable (layout.ts): the only way to check a row on a
+			// touch device. Hidden from AT like the star: the keyboard path is the
+			// shortcut, and the row itself carries aria-checked.
 			const check = row.createDiv({ cls: "vault-spotlight-check" });
 			check.setAttr("aria-hidden", "true");
+			check.setAttr("title", "Check for batch actions");
 			if (ctx.checkedPaths.has(file.path)) {
 				setIcon(check, "check");
 			}
@@ -378,7 +382,7 @@ export function renderStatus(
 	inputEl?.setAttribute("aria-expanded", opts.count > 0 ? "true" : "false");
 	if (!statusEl) return;
 	if (opts.checkedSize > 0) {
-		statusEl.setText(`${opts.checkedSize} selected`);
+		statusEl.setText(`${opts.checkedSize} checked`);
 		return;
 	}
 	if (opts.count === 0) {
@@ -446,7 +450,7 @@ export function renderFooterShortcuts(shortcutsEl: HTMLElement, ctx: FooterShort
 	}
 	// The context menu (Alt+Enter) only opens for rows backed by a file — gate the
 	// chip on the same check the handler uses so it's never a dead key.
-	if (ctx.selected && itemFile(ctx.selected)) addShortcut(shortcutsEl, ["Alt", "↵"], "menu");
+	if (ctx.selected && itemFile(ctx.selected)) addShortcut(shortcutsEl, [getAltLabel(ctx.modifierLabel), "↵"], "menu");
 }
 
 function addShortcut(container: HTMLElement, keys: string[], label: string): void {

@@ -65,10 +65,13 @@ export function compareContentRows(a: ContentSearchResult, b: ContentSearchResul
  * whole for the session and `toLowerCase()`d on every debounced keystroke — the
  * only content path on mobile, where the worker/ripgrep may be unavailable.
  * Matches past this column are lost, mirroring ripgrep's `--max-columns` intent.
+ * 20,000 is far past any hand-written paragraph (a whole page written as one
+ * line is ~5,000 characters; at 2,000 a word near the end of a long paragraph
+ * simply could not be found) while still bounding machine-generated blobs.
  * MUST stay identical to the cap inlined in core/workerSource.mjs so the worker
  * and in-process indexes retain (and match) the exact same text.
  */
-export const MAX_INDEXED_LINE_LEN = 2000;
+export const MAX_INDEXED_LINE_LEN = 20000;
 
 /** Consecutive worker-scan timeouts tolerated before the worker is retired. */
 const MAX_WORKER_TIMEOUTS = 3;
@@ -134,8 +137,18 @@ export class ContentSearcher {
 		this.ripgrep = new RipgrepSearcher(this.app, command);
 	}
 
+	/** Bumped by every search; lets a superseded one stop before it starts an engine. */
+	private searchGen = 0;
+
 	async search(query: string, options: ContentSearchOptions): Promise<ContentSearchResult[]> {
 		if (!query.trim()) return [];
+		// An older query still awaiting the canvas/bases stage must not go on to
+		// start ripgrep — that would kill the NEWER query's rg process (the
+		// searcher runs one at a time) and leave the newer query empty — nor queue
+		// a full worker scan nobody will see. The modal discards stale results
+		// anyway, so a superseded search just returns [].
+		const gen = ++this.searchGen;
+		const isCurrent = (): boolean => gen === this.searchGen && !this.disposed;
 		// Positive int, else 40 — MUST match the worker's clamp (workerSource.mjs)
 		// so 0/negative/NaN can't throw (results.length = -1) or differ by engine.
 		const limit = Math.max(1, Math.floor(options.limit ?? 40)) || 40;
@@ -160,6 +173,7 @@ export class ContentSearcher {
 			extras.push(...(await this.bases.search(groups, extraLimit, excluded)));
 		}
 
+		if (!isCurrent()) return [];
 		// A non-null ripgrep result means rg ran — trust it even when empty, so a
 		// legitimate no-match query doesn't trigger a full-vault index build.
 		let base: ContentSearchResult[] | null = null;
@@ -167,8 +181,10 @@ export class ContentSearcher {
 			base = await this.ripgrep.search(query, {
 				excludeFolders: options.excludeFolders,
 				limit,
+				isCurrent,
 			});
 		}
+		if (!isCurrent()) return [];
 		if (base === null) base = await this.searchVaultIndex(groups, limit, excluded);
 
 		const results = extras.length === 0 ? base : this.mergeResults(base, extras, limit);

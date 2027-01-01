@@ -253,6 +253,10 @@ export class SpotlightModal extends Modal {
 			},
 			isHoverSuppressed: () => this.suppressHoverSelect,
 			toggleStar: (path) => this.plugin.toggleStar(path),
+			toggleCheckAt: (index) => {
+				this.selectedIndex = index;
+				this.toggleCheck();
+			},
 			activate: () => this.modes.safeActivate(),
 			openMenuAt: (index, evt) => {
 				this.selectedIndex = index;

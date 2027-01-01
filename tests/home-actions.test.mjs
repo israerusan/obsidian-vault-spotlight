@@ -1,6 +1,14 @@
 import assert from "node:assert";
 import { homeActionDescriptors } from "../src/core/homeActions.mjs";
 
+// "or inbox" only when an inbox target exists (Pro with a path set).
+{
+	const free = homeActionDescriptors({ enableDateJump: true }).find((a) => a.action === "capture");
+	assert.ok(!/inbox/i.test(free.description), "without an inbox the capture row doesn't promise one");
+	const pro = homeActionDescriptors({ enableDateJump: true, inbox: true }).find((a) => a.action === "capture");
+	assert.ok(/inbox/i.test(pro.description), "with an inbox the capture row mentions it");
+}
+
 // Capture is always offered and always first, so the default (index 0) selection on
 // an empty launcher is the non-destructive mode switch, never a note-creating one.
 {

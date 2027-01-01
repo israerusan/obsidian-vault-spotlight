@@ -2,7 +2,11 @@ import { App, Modal, Setting } from "obsidian";
 
 interface PromptOptions {
 	title: string;
+	/** A line under the title, e.g. which notes the action will change. */
+	desc?: string;
 	initial?: string;
+	/** Example shown greyed-out in an empty field (nothing is submitted by accident). */
+	placeholder?: string;
 	cta?: string;
 	onSubmit: (value: string) => void;
 }
@@ -22,11 +26,13 @@ export class PromptModal extends Modal {
 		contentEl.empty();
 
 		new Setting(contentEl).setName(this.opts.title).setHeading();
+		if (this.opts.desc) contentEl.createEl("p", { cls: "setting-item-description", text: this.opts.desc });
 
 		new Setting(contentEl)
 			.addText((text) => {
 				this.inputEl = text.inputEl;
 				text.setValue(this.opts.initial ?? "");
+				if (this.opts.placeholder) text.setPlaceholder(this.opts.placeholder);
 			})
 			.addButton((btn) =>
 				btn

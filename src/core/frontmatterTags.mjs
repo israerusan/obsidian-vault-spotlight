@@ -39,13 +39,55 @@ export function removeTagFromTags(value, rawTag) {
 	return list.length > 0 ? list : null;
 }
 
-/** Strip inline `#tag` occurrences from note text (word-boundary aware). */
+const FRONTMATTER = /^---\r?\n[\s\S]*?\r?\n---[ \t]*(?:\r?\n|$)/;
+
+/**
+ * Strip inline `#tag` occurrences from note text. Only real tags go: the
+ * frontmatter (edited through processFrontMatter instead), fenced code blocks
+ * and inline code spans are left alone, matching is case-insensitive like
+ * Obsidian's tag pane (#Work is #work), and a tag ends where Obsidian's tag
+ * characters end, so "#work," loses the tag and keeps the comma while
+ * "#work-log" and "#work/area" are different tags and are kept. Lines without
+ * the tag are returned byte for byte (Markdown hard breaks survive).
+ */
 export function removeInlineTag(markdown, rawTag) {
 	const tag = normalizeTag(rawTag);
-	if (!tag) return markdown;
-	return String(markdown ?? "")
-		.replace(new RegExp(`(^|\\s)#${escapeRegExp(tag)}(?=\\s|$)`, "g"), (m, lead) => lead || "")
-		.replace(/[ \t]+\n/g, "\n");
+	const text = String(markdown ?? "");
+	if (!tag) return text;
+	const re = new RegExp(`(^|[\\s(\\[])#${escapeRegExp(tag)}(?![\\p{L}\\p{N}_/\\-])([ \\t]*)`, "giu");
+	const fm = text.match(FRONTMATTER);
+	const head = fm ? fm[0] : "";
+	const lines = text.slice(head.length).split("\n");
+	let fence = null;
+	for (let i = 0; i < lines.length; i++) {
+		const line = lines[i];
+		const marker = line.match(/^\s*(`{3,}|~{3,})/);
+		if (fence) {
+			if (marker && marker[1][0] === fence[0] && marker[1].length >= fence.length && /^\s*[`~]+\s*$/.test(line)) fence = null;
+			continue;
+		}
+		if (marker) {
+			fence = marker[1];
+			continue;
+		}
+		// Split off inline code spans; only the prose between them is edited.
+		const parts = line.split(/(`+[^`]*?`+)/);
+		let changed = false;
+		for (let p = 0; p < parts.length; p += 2) {
+			const next = parts[p].replace(re, (m, lead, trail, offset, whole) => {
+				changed = true;
+				const atEnd = offset + m.length === whole.length;
+				// "a #tag b" -> "a b"; "#tag b" -> "b"; "a #tag" -> "a";
+				// "a #tag, b" -> "a, b" (no space left before the comma).
+				if (atEnd) return p === parts.length - 1 ? "" : lead;
+				if (trail === "" && /\s/.test(lead)) return "";
+				return lead;
+			});
+			parts[p] = next;
+		}
+		if (changed) lines[i] = parts.join("").replace(/[ \t]+$/, "");
+	}
+	return head + lines.join("\n");
 }
 
 function escapeRegExp(value) {
