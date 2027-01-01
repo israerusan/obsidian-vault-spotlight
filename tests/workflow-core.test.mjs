@@ -147,7 +147,18 @@ assert.deepEqual(addTagToTags(["work"], "client"), ["work", "client"], "should a
 	assert.equal(removeTagAtOffsets("plain", "t", [], 5), "plain", "fresh and no such tag: nothing to do");
 	// An indented line is trusted only inside a list item the cache knows.
 	assert.equal(removeTagAtOffsets("    #t", "t", [4], 6), null, "same-length edit into indented code: refused");
-	assert.equal(removeTagAtOffsets("- a\n\t- #t", "t", [7], 9, [[0, 3], [4, 9]]), "- a\n\t-", "a nested list item: removed");
+	// A nested child item holding only the tag goes: a bare "-" inside the
+	// parent's text would underline it into a heading.
+	assert.equal(removeTagAtOffsets("- a\n\t- #t", "t", [7], 9, [[0, 3], [4, 9]]), "- a", "a nested tag-only item goes");
+	assert.equal(removeTagAtOffsets("- Project\n\t- #t\n- next", "t", [13], 22, [[0, 9], [10, 15], [16, 22]]), "- Project\n- next", "…in the middle of a list too");
+	assert.equal(removeInlineTag("- Project\n  - #t\n- next", "t"), "- Project\n- next", "space-nested, text scan");
+	assert.equal(removeInlineTag("1. parent\n   1. #t", "t"), "1. parent", "ordered nested");
+	assert.equal(removeInlineTag("> - Project\n>   - #t", "t"), "> - Project", "nested in a quote");
+	assert.equal(removeTagAtOffsets("- a\n\t- #t x", "t", [7], 11, [[0, 3], [4, 11]]), "- a\n\t- x", "a nested item with other text keeps its text");
+	// Dropping a line never turns body text into frontmatter.
+	assert.equal(removeInlineTag("#t\n---\nSome text\n---\nmore", "t"), "\n---\nSome text\n---\nmore", "text scan: the emptied first line stays");
+	assert.equal(removeTagAtOffsets("#t\n---\nSome text\n---\nmore", "t", [0], 25), "\n---\nSome text\n---\nmore", "offsets: the same");
+	assert.equal(removeTagAtOffsets("#t\nbody", "t", [0], 7), "body", "a tag-only first line goes");
 	assert.equal(removeTagAtOffsets("x <code>a</code> #t", "t", [17], 19), "x <code>a</code>", "a line with inline HTML: Obsidian decides");
 	// Markup survives on both paths: headings, callout titles, emphasis, and no
 	// bare "-" left under a paragraph (that would make it a setext heading).

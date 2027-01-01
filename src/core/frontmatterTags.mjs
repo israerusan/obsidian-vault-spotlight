@@ -77,7 +77,12 @@ function tagReplacement(lead, trail, after, linePrefix) {
 const BLOCK_PREFIX =
 	/^(?:[ \t]*(?:>|#{1,6}(?=[ \t]|$)|[-*+](?=[ \t]|$)|\d+[.)](?=[ \t]|$)|\[.\](?=[ \t]|$)|\[![^\]]*\][+-]?(?=[ \t]|$)))*[ \t]*$/;
 
-const lineBefore = (text, index) => text.slice(text.lastIndexOf("\n", index - 1) + 1, index);
+/** Whether an edit made text that wasn't frontmatter start with a frontmatter block. */
+const becomesFrontmatter = (before, after) => !FRONTMATTER.test(before) && FRONTMATTER.test(after);
+
+// (index 0 is special: lastIndexOf("\n", -1) still looks at position 0.)
+const lineStart = (text, index) => (index === 0 ? 0 : text.lastIndexOf("\n", index - 1) + 1);
+const lineBefore = (text, index) => text.slice(lineStart(text, index), index);
 
 const MARKUP_TOKEN = /^[ \t]*(>|#{1,6}(?=[ \t]|$)|[-*+](?=[ \t]|$)|\d+[.)](?=[ \t]|$)|\[.\](?=[ \t]|$)|\[![^\]]*\][+-]?(?=[ \t]|$))/;
 
@@ -114,10 +119,17 @@ function settleLine(oldLine, newLine, prevLine) {
 	if (blockSignature(newLine) !== oldSig) return "keep";
 	if (/^(?:[ \t]*>)*[ \t]*(?:-+|=+|[*+]|\d+[.)])[ \t]*$/.test(bare) && prevLine !== undefined) {
 		const prevInner = prevLine.replace(/^(?:[ \t]*>)+/, "");
-		// Under a list item a bare marker is just an empty item; under a
-		// paragraph line it would be a setext underline, or an empty ordered item
-		// merging into that paragraph.
-		if (prevInner.trim() !== "" && !/^[ \t]*(?:[-*+]|\d+[.)])(?:[ \t]|$)/.test(prevInner)) return "keep";
+		if (prevInner.trim() !== "") {
+			const prevItem = prevInner.match(/^([ \t]*)(?:[-*+]|\d+[.)])(?:[ \t]|$)/);
+			// Under a paragraph line a bare marker would be a setext underline,
+			// or an empty ordered item merging into that paragraph.
+			if (!prevItem) return "keep";
+			// Under a list item it is an empty sibling item, unless it is nested
+			// deeper: then it sits inside that item's text and would underline
+			// it into a heading. A child item holding only the tag goes.
+			const indent = columns(bare.replace(/^(?:[ \t]*>)+/, "").match(/^[ \t]*/)[0]);
+			if (indent > columns(prevItem[1])) return "drop";
+		}
 	}
 	return "edit";
 }
@@ -130,7 +142,7 @@ function columns(s) {
 }
 
 const lineAt = (text, index) => {
-	const start = text.lastIndexOf("\n", index - 1) + 1;
+	const start = lineStart(text, index);
 	const end = text.indexOf("\n", index);
 	return [start, end === -1 ? text.length : end];
 };
@@ -190,9 +202,13 @@ export function removeTagAtOffsets(markdown, rawTag, offsets, cacheEnd, listRang
 		}
 		// "drop": the line goes with one line break (the one after it, or for the
 		// last line the one before it, with its \r).
-		if (le < next.length) text = next.slice(0, ls) + next.slice(le + 1);
-		else if (ls > 0) text = next.slice(0, next[ls - 2] === "\r" ? ls - 2 : ls - 1);
-		else text = "";
+		let cut;
+		if (le < next.length) cut = next.slice(0, ls) + next.slice(le + 1);
+		else if (ls > 0) cut = next.slice(0, next[ls - 2] === "\r" ? ls - 2 : ls - 1);
+		else cut = "";
+		// Never let a "---" rule move to the top and turn body text into
+		// frontmatter: leave the emptied line in place instead.
+		text = becomesFrontmatter(text, cut) ? next : cut;
 	}
 	return text;
 }
@@ -351,7 +367,7 @@ export function removeInlineTag(markdown, rawTag) {
 	// "[[#client]]" and "[intro](#client)" are links to a heading, not tags.
 	const re = new RegExp(`(^|\\s)#${escapeRegExp(tag)}${TAG_END}([ \\t]*)`, "giu");
 	const { head, lines, kinds } = classifyLines(text);
-	const dropped = new Set();
+	const dropped = new Map(); // line index -> its edited (emptied) text
 	for (let i = 0; i < lines.length; i++) {
 		const parts = kinds[i];
 		if (!Array.isArray(parts)) continue;
@@ -375,14 +391,21 @@ export function removeInlineTag(markdown, rawTag) {
 		}
 		const edited = parts.join("");
 		if (edited === lines[i]) continue;
-		const verdict = settleLine(lines[i], edited, i === 0 ? undefined : lines[i - 1]);
+		// The line above as the note will read: the nearest line not dropped.
+		let above = i - 1;
+		while (dropped.has(above)) above--;
+		const verdict = settleLine(lines[i], edited, above < 0 ? undefined : lines[above]);
 		if (verdict === "edit") lines[i] = edited;
-		else if (verdict === "drop") dropped.add(i);
+		else if (verdict === "drop") dropped.set(i, edited);
 	}
 	const kept = lines.filter((_, i) => !dropped.has(i));
 	// Dropping the last line leaves the one before it ending in a stray \r.
 	if (dropped.has(lines.length - 1) && kept.length > 0) kept[kept.length - 1] = kept[kept.length - 1].replace(/\r$/, "");
-	return head + kept.join("\n");
+	const out = head + kept.join("\n");
+	if (!becomesFrontmatter(text, out)) return out;
+	// A drop moved a "---" rule to the top: leave the emptied lines in place.
+	for (const [i, edited] of dropped) lines[i] = edited;
+	return head + lines.join("\n");
 }
 
 /**
